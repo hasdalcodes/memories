@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { h, fill, thumbURL, fmtLocal, toast, confirmDialog, promptDialog } from '../dom.js';
 import { buildFilters, toServerQuery } from '../components/browser.js';
 import { openViewer } from '../components/viewer.js';
+import { shareDialog } from '../components/share.js';
 import { createTimeline, rangeOf, withRange, withoutRange } from '../components/timeline.js';
 
 // #/map?filters&from&to&trip=ID — photos on an offline map: a heat map when
@@ -47,10 +48,20 @@ const withoutTrip = (p) => { const c = new URLSearchParams(p); c.delete('trip');
 // What the server filters by on the map: everything but the range and trip.
 const serverParams = (p) => withoutRange(withoutTrip(p));
 
+// ctx.share = {kind, id, info, route} shows an album or trip someone shared
+// with the user instead: view only, no filters, no trips panel.
 export async function renderMap(el, ctx) {
   let { params, navigate } = ctx;
+  const share = ctx.share || null;
+  const route = share ? share.route : '#/map';
   const darkQuery = matchMedia('(prefers-color-scheme: dark)');
-  const go = (p) => navigate('#/map' + (p.toString() ? '?' + p : ''));
+  const go = (p) => navigate(route + (p.toString() ? '?' + p : ''));
+  // Query for the list endpoints: filters (+ the share scope).
+  const scoped = () => {
+    const q = toServerQuery(serverParams(params));
+    if (share) q.set('shared_' + share.kind, String(share.id));
+    return q;
+  };
 
   // ---- layout ----
   const filterSlot = h('div', { class: 'map-filters' });
@@ -73,7 +84,8 @@ export async function renderMap(el, ctx) {
   const playback = buildPlayback();
   const stage = h('div', { class: 'map-stage' }, canvas, notice, banner, playback.card, playback.bar);
   const mapBody = h('div', { class: 'map-body' }, h('div', { class: 'map-main' }, stage, timelineBox), panel);
-  el.append(h('h1', { class: 'sr-only' }, 'Map'), h('div', { class: 'map-page' }, filterSlot, mapBody));
+  if (share) { panel.remove(); mapBody.classList.add('no-panel'); }
+  el.append(h('h1', { class: 'sr-only' }, 'Map'), h('div', { class: 'map-page' }, share ? null : filterSlot, mapBody));
 
   function togglePanel(show = mapBody.classList.contains('panel-hidden')) {
     mapBody.classList.toggle('panel-hidden', !show);
@@ -97,6 +109,7 @@ export async function renderMap(el, ctx) {
   showTab('trips', false);
 
   function drawFilters() {
+    if (share) return;
     const bar = buildFilters(params, go);
     bar.querySelector('.row')?.append(panelToggle);
     fill(filterSlot, bar);
@@ -161,7 +174,7 @@ export async function renderMap(el, ctx) {
   map.on('error', (e) => { if (e?.error?.status !== 204) console.warn('map:', e?.error?.message || e); });
   const onTheme = () => map.setStyle(buildStyle(), { diff: false });
   darkQuery.addEventListener('change', onTheme);
-  setupDrop();
+  if (!share) setupDrop();
   showBaseStatus();
 
   readRange();
@@ -238,18 +251,23 @@ export async function renderMap(el, ctx) {
 
   async function loadPoints() {
     try {
-      points = (await api('/map/points?' + toServerQuery(serverParams(params)))).items;
+      points = (await api('/map/points?' + scoped())).items;
     } catch (e) { toast(e.message, true); points = []; }
   }
 
   async function loadTrips() {
-    try { trips = await api('/trips'); } catch (e) { toast(e.message, true); trips = []; }
+    if (share) { // a shared trip colours its trail; an album has no trips
+      const i = share.info;
+      trips = share.kind === 'trip' && i.start != null ? [{ id: i.id, name: i.name, start: i.start, end: i.end, bbox: i.bbox }] : [];
+    } else {
+      try { trips = await api('/trips'); } catch (e) { toast(e.message, true); trips = []; }
+    }
     tripIndex = new Map(trips.map((t, i) => [t.id, i]));
   }
 
   async function loadDays() {
     try {
-      timeline.setDays((await api('/media/days?' + toServerQuery(serverParams(params)))).days);
+      timeline.setDays((await api('/media/days?' + scoped())).days);
       const r = rangeOf(params);
       timeline.setRange(r.from, r.to);
     } catch (e) { toast(e.message, true); }
@@ -257,6 +275,7 @@ export async function renderMap(el, ctx) {
 
   // The list follows the filters and the range (it is a list, not a map).
   async function loadUnlocated() {
+    if (share) return; // placing photos is for the owner
     try { unloc = await api('/map/unlocated?' + toServerQuery(withoutTrip(params))); } catch (e) { toast(e.message, true); unloc = { items: [], total: 0 }; }
     const present = new Set(unloc.items.map((u) => u.id));
     for (const id of unlocSel) if (!present.has(id)) unlocSel.delete(id);
@@ -431,7 +450,7 @@ export async function renderMap(el, ctx) {
     const id = p.cluster ? points[i]?.[ID] : p.id;
     const dim = p.cluster ? p.inr === 0 : p.in === 0;
     const el = h('button', { type: 'button', class: 'photo-marker' + (dim ? ' dim' : ''), 'aria-label': p.cluster ? `${p.point_count} photos` : 'Photo',
-      title: p.cluster ? '' : 'Click to open · drag to move', style: { backgroundImage: `url("${thumbURL(id)}")` } },
+      title: p.cluster ? '' : share ? 'Click to open' : 'Click to open · drag to move', style: { backgroundImage: `url("${thumbURL(id)}")` } },
       p.cluster ? h('span', { class: 'count' }, p.point_count_abbreviated) : null,
       !p.cluster && p.src !== SRC_CAMERA ? h('span', { class: 'src-badge', title: p.src === 1 ? 'Estimated location' : 'Placed by hand' }, p.src === 1 ? '≈' : '✎') : null);
     let dragged = false;
@@ -443,8 +462,9 @@ export async function renderMap(el, ctx) {
     const day = points[i]?.[DAYK];
     el.addEventListener('mouseenter', () => timeline.highlight(day || null));
     el.addEventListener('mouseleave', () => timeline.highlight(null));
-    const marker = new ml.Marker({ element: el, draggable: !p.cluster }).setLngLat(coords).addTo(map);
-    if (!p.cluster) {
+    const movable = !p.cluster && !share;
+    const marker = new ml.Marker({ element: el, draggable: movable }).setLngLat(coords).addTo(map);
+    if (movable) {
       marker.on('dragstart', () => { dragged = true; });
       marker.on('dragend', () => movePin(p, coords, marker));
     }
@@ -511,7 +531,8 @@ export async function renderMap(el, ctx) {
           h('span', { class: 'trip-text' },
             h('span', { class: 'trip-name' }, t.name),
             h('span', { class: 'muted small' }, `${dates} · ${counts.get(t.id).toLocaleString()} on map` +
-              (t.items > t.located ? ` · ${t.items - t.located} without location` : '')))),
+              (t.items > t.located ? ` · ${t.items - t.located} without location` : '') +
+              (t.shared_with ? ` · shared with ${t.shared_with}` : '')))),
         sel ? tripActions(t) : null);
     })));
     tripsBox.querySelector('.trip.selected')?.scrollIntoView({ block: 'nearest' });
@@ -525,6 +546,7 @@ export async function renderMap(el, ctx) {
     return h('div', { class: 'trip-actions row wrap' },
       h('button', { type: 'button', onclick: () => playback.play(true) }, '▶ Play'),
       h('a', { class: 'button-link', href: '#/gallery?' + q }, 'Open in gallery'),
+      h('button', { type: 'button', class: 'link', onclick: () => editTrip(async () => { await shareDialog('trip', t.id, t.name); }) }, 'Share…'),
       h('button', { type: 'button', class: 'link', onclick: () => editTrip(async () => {
         const name = await promptDialog('Rename trip', 'Name', t.name);
         if (!name || name === t.name) return false;
@@ -874,7 +896,7 @@ export async function renderMap(el, ctx) {
       const text = h('div', { class: 'play-text' }, h('div', { class: 'muted small' }, '…'));
       const i = seq[pos];
       const tid = tripOf[i];
-      const canSplit = tid && i > 0 && tripOf[i - 1] === tid;
+      const canSplit = !share && tid && i > 0 && tripOf[i - 1] === tid;
       const trip = trips.find((t) => t.id === tid);
       fill(card,
         h('button', { type: 'button', class: 'play-thumb', title: 'Open', onclick: () => openSequenceViewer() }, img),

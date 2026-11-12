@@ -1,0 +1,1032 @@
+openapi: 3.1.0
+info:
+  title: memories API
+  version: "1"
+  description: |
+    REST API of a memories server (photos and videos, map, trail, timeline).
+
+    **Authentication.** Browsers use the session cookie set by `POST /auth/login`.
+    Apps and scripts send `Authorization: Bearer <token>`: get a token from
+    `POST /auth/token` (email + password + device name) or create one under
+    `POST /tokens`. Tokens can do everything the account can except admin
+    actions (`403`), and expire after 90 days without use. Changing the
+    password ends every session and revokes every token.
+
+    **Errors** are JSON: `{"error": "message"}` with a 4xx/5xx status.
+
+    **Filters.** The list endpoints (`/media`, `/media/index`, `/media/days`,
+    `/media/facets`, `/map/points`, `/map/unlocated`) share the query
+    parameters in `components.parameters` (`from`, `to`, `q`, ...). Add
+    `shared_album=ID` or `shared_trip=ID` to list the items of an album or
+    trip someone shared with you instead of your own.
+servers:
+  - url: /api/v1
+security:
+  - session: []
+  - bearer: []
+
+tags:
+  - name: account
+  - name: library
+  - name: media
+  - name: albums and tags
+  - name: map
+  - name: sharing
+  - name: offline maps (admin)
+
+paths:
+  # ---- account ----
+  /openapi.yaml:
+    get:
+      tags: [account]
+      summary: This document
+      security: []
+      responses:
+        "200": { description: OpenAPI YAML, content: { application/yaml: {} } }
+  /auth/register:
+    post:
+      tags: [account]
+      summary: Create an account (the first one becomes admin)
+      security: []
+      requestBody: { $ref: "#/components/requestBodies/Credentials" }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { description: Sign-up is disabled }
+        "409": { description: Email already registered }
+  /auth/login:
+    post:
+      tags: [account]
+      summary: Start a browser session (sets an HttpOnly cookie)
+      security: []
+      requestBody: { $ref: "#/components/requestBodies/Credentials" }
+      responses:
+        "200": { description: Logged in, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /auth/logout:
+    post:
+      tags: [account]
+      summary: End the browser session
+      security: []
+      responses:
+        "204": { description: Logged out }
+  /auth/token:
+    post:
+      tags: [account]
+      summary: App sign-in, returns an API token (shown once)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string }
+                password: { type: string }
+                device: { type: string, description: 'Shown in Settings, e.g. "Anna''s phone"; default "App"' }
+      responses:
+        "201": { description: Token, content: { application/json: { schema: { $ref: "#/components/schemas/NewToken" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /auth/password:
+    post:
+      tags: [account]
+      summary: Change the password; ends all sessions (this one too) and revokes all tokens
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current, new]
+              properties:
+                current: { type: string }
+                new: { type: string, minLength: 10 }
+      responses:
+        "204": { description: Changed; sign in again }
+        "400": { $ref: "#/components/responses/Error" }
+  /me:
+    get:
+      tags: [account]
+      summary: The signed-in account
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /tokens:
+    get:
+      tags: [account]
+      summary: Your valid API tokens (app sign-ins and created ones)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Token" } } } } }
+    post:
+      tags: [account]
+      summary: Create an API token (the secret is returned once)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, maxLength: 100 } } } } }
+      responses:
+        "201": { description: Token, content: { application/json: { schema: { $ref: "#/components/schemas/NewToken" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /tokens/{id}:
+    delete:
+      tags: [account]
+      summary: Revoke a token
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/Error" }
+
+  # ---- library ----
+  /roots:
+    get:
+      tags: [library]
+      summary: Your library folders (admins see all)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Root" } } } } }
+    post:
+      tags: [library]
+      summary: Add a library folder (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string, description: Absolute folder path on the server }
+                name: { type: string }
+                owner_id: { type: integer, description: Assign to this account (default the admin) }
+      responses:
+        "201": { description: Added, content: { application/json: { schema: { $ref: "#/components/schemas/Root" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /roots/{id}:
+    delete:
+      tags: [library]
+      summary: Remove a library folder from the index (admin; files are not touched)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "204": { description: Removed }
+        "404": { $ref: "#/components/responses/Error" }
+  /roots/{id}/scan:
+    post:
+      tags: [library]
+      summary: Rescan a folder (background job)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "202": { description: Started, content: { application/json: { schema: { type: object, properties: { job_id: { type: integer } } } } } }
+        "409": { description: 'A scan is already running: {"error", "job_id"}' }
+  /jobs/{id}:
+    get:
+      tags: [library]
+      summary: Progress of a background job
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Job" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /admin/users:
+    get:
+      tags: [library]
+      summary: All accounts (admin; for assigning folders)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/User" } }
+  /folders:
+    get:
+      tags: [library]
+      summary: Subfolders of a folder with counts and a cover
+      parameters:
+        - { name: root, in: query, required: true, schema: { type: integer } }
+        - { name: path, in: query, schema: { type: string }, description: Folder inside the root; empty for the top }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  root: { type: integer }
+                  path: { type: string }
+                  folders:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        path: { type: string }
+                        count: { type: integer, description: Items in this folder and below }
+                        cover_id: { type: integer }
+
+  # ---- media ----
+  /media:
+    get:
+      tags: [media]
+      summary: Filtered items, newest first, paged
+      parameters:
+        - $ref: "#/components/parameters/from"
+        - $ref: "#/components/parameters/to"
+        - $ref: "#/components/parameters/q"
+        - $ref: "#/components/parameters/kind_filter"
+        - $ref: "#/components/parameters/root"
+        - $ref: "#/components/parameters/folder"
+        - $ref: "#/components/parameters/recursive"
+        - $ref: "#/components/parameters/camera"
+        - $ref: "#/components/parameters/country"
+        - $ref: "#/components/parameters/city"
+        - $ref: "#/components/parameters/album"
+        - $ref: "#/components/parameters/tag"
+        - $ref: "#/components/parameters/gps"
+        - $ref: "#/components/parameters/uncertain"
+        - $ref: "#/components/parameters/shared_album"
+        - $ref: "#/components/parameters/shared_trip"
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+        - { name: cursor, in: query, schema: { type: string }, description: next_cursor of the previous page }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/MediaItem" } }
+                  next_cursor: { type: string, description: Present when there may be more }
+        "400": { $ref: "#/components/responses/Error" }
+  /media/index:
+    get:
+      tags: [media]
+      summary: 'Every matching item in compact form: [id, local_day yyyymmdd, width, height, video 0/1, uncertain date 0/1]'
+      parameters:
+        - $ref: "#/components/parameters/from"
+        - $ref: "#/components/parameters/to"
+        - $ref: "#/components/parameters/q"
+        - $ref: "#/components/parameters/kind_filter"
+        - $ref: "#/components/parameters/root"
+        - $ref: "#/components/parameters/folder"
+        - $ref: "#/components/parameters/recursive"
+        - $ref: "#/components/parameters/camera"
+        - $ref: "#/components/parameters/country"
+        - $ref: "#/components/parameters/city"
+        - $ref: "#/components/parameters/album"
+        - $ref: "#/components/parameters/tag"
+        - $ref: "#/components/parameters/gps"
+        - $ref: "#/components/parameters/uncertain"
+        - $ref: "#/components/parameters/shared_album"
+        - $ref: "#/components/parameters/shared_trip"
+        - { name: order, in: query, schema: { type: string, enum: [desc, asc], default: desc } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { type: array, items: { type: integer }, minItems: 6, maxItems: 6 } }
+  /media/days:
+    get:
+      tags: [media]
+      summary: 'Items per local day: {"days": [[yyyymmdd, count], ...]} (timeline)'
+      parameters:
+        - $ref: "#/components/parameters/from"
+        - $ref: "#/components/parameters/to"
+        - $ref: "#/components/parameters/q"
+        - $ref: "#/components/parameters/kind_filter"
+        - $ref: "#/components/parameters/country"
+        - $ref: "#/components/parameters/city"
+        - $ref: "#/components/parameters/tag"
+        - $ref: "#/components/parameters/shared_album"
+        - $ref: "#/components/parameters/shared_trip"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { days: { type: array, items: { type: array, items: { type: integer } } } } }
+  /media/facets:
+    get:
+      tags: [media]
+      summary: Values for filter dropdowns (years, countries, cities, cameras, kinds, tags) with counts
+      parameters:
+        - $ref: "#/components/parameters/q"
+        - $ref: "#/components/parameters/shared_album"
+        - $ref: "#/components/parameters/shared_trip"
+      responses:
+        "200":
+          description: 'Each key is a list of {value, count}; tags is a list of {id, name, count}'
+          content: { application/json: { schema: { type: object, additionalProperties: { type: array } } } }
+  /media/{id}:
+    get:
+      tags: [media]
+      summary: One item with its tags, albums and file info
+      description: |
+        For an item shared with you, "owned" is false: no tags, albums or
+        folder path, plus "owner_email".
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/MediaDetail" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /media/{id}/thumb:
+    get:
+      tags: [media]
+      summary: WebP thumbnail
+      parameters:
+        - $ref: "#/components/parameters/id"
+        - { name: size, in: query, schema: { type: string, enum: [s, m], default: s }, description: "s: 256 px, m: 1024 px" }
+      responses:
+        "200": { description: Image, content: { image/webp: {} } }
+        "404": { $ref: "#/components/responses/Error" }
+  /media/{id}/original:
+    get:
+      tags: [media]
+      summary: The original file (Range requests supported)
+      parameters:
+        - $ref: "#/components/parameters/id"
+        - { name: download, in: query, schema: { type: string, enum: ["1"] }, description: Send as an attachment with the file name }
+      responses:
+        "200": { description: File }
+        "206": { description: Partial content }
+        "404": { $ref: "#/components/responses/Error" }
+  /media/{id}/play:
+    get:
+      tags: [media]
+      summary: How to play a video in a browser
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode: { type: string, enum: [direct, try, transcode] }
+                  original_url: { type: string }
+                  transcoded_url: { type: string }
+                  transcode_ready: { type: boolean }
+  /media/{id}/transcode:
+    post:
+      tags: [media]
+      summary: Convert a video to H.264/AAC MP4 (background job unless ready)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "200": { description: 'Ready: {"ready": true}' }
+        "202": { description: 'Started: {"ready": false, "job_id": N}' }
+  /media/{id}/transcoded:
+    get:
+      tags: [media]
+      summary: The converted video (Range requests supported)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "200": { description: Video, content: { video/mp4: {} } }
+        "404": { $ref: "#/components/responses/Error" }
+
+  # ---- albums and tags ----
+  /albums:
+    get:
+      tags: [albums and tags]
+      summary: Your albums
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Album" } } } } }
+    post:
+      tags: [albums and tags]
+      summary: Create an album
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 100 }
+                media_ids: { type: array, items: { type: integer } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Album" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /albums/{id}:
+    patch:
+      tags: [albums and tags]
+      summary: Rename or set the cover (cover_id 0 = automatic)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { name: { type: string }, cover_id: { type: integer } } } } }
+      responses:
+        "204": { description: Updated }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [albums and tags]
+      summary: Delete an album (photos stay)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "204": { description: Deleted }
+  /albums/{id}/items:
+    post:
+      tags: [albums and tags]
+      summary: Add your items to an album
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody: { $ref: "#/components/requestBodies/MediaIDs" }
+      responses:
+        "204": { description: Added }
+        "400": { $ref: "#/components/responses/Error" }
+  /albums/{id}/items/remove:
+    post:
+      tags: [albums and tags]
+      summary: Remove items from an album
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody: { $ref: "#/components/requestBodies/MediaIDs" }
+      responses:
+        "204": { description: Removed }
+  /tags:
+    get:
+      tags: [albums and tags]
+      summary: Your tags with item counts
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: array, items: { type: object, properties: { id: { type: integer }, name: { type: string }, count: { type: integer } } } }
+  /tags/{id}:
+    patch:
+      tags: [albums and tags]
+      summary: Rename a tag
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody:
+        content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string } } } } }
+      responses:
+        "204": { description: Renamed }
+    delete:
+      tags: [albums and tags]
+      summary: Delete a tag (photos stay)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "204": { description: Deleted }
+  /media/tags:
+    post:
+      tags: [albums and tags]
+      summary: Add and/or remove tags on your items
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [media_ids]
+              properties:
+                media_ids: { type: array, items: { type: integer } }
+                add: { type: array, items: { type: string } }
+                remove: { type: array, items: { type: string } }
+      responses:
+        "204": { description: Done }
+        "400": { $ref: "#/components/responses/Error" }
+
+  # ---- map ----
+  /map/points:
+    get:
+      tags: [map]
+      summary: 'Located items oldest first: [id, lat, lon, taken_unix, local_day, source 0 camera / 1 estimate / 2 by hand]'
+      parameters:
+        - $ref: "#/components/parameters/q"
+        - $ref: "#/components/parameters/kind_filter"
+        - $ref: "#/components/parameters/country"
+        - $ref: "#/components/parameters/city"
+        - $ref: "#/components/parameters/tag"
+        - $ref: "#/components/parameters/shared_album"
+        - $ref: "#/components/parameters/shared_trip"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { type: array, items: { type: number }, minItems: 6, maxItems: 6 } }
+                  without_location: { type: integer }
+  /map/unlocated:
+    get:
+      tags: [map]
+      summary: Your items without a location, with suggested spots (not for shares)
+      parameters:
+        - $ref: "#/components/parameters/from"
+        - $ref: "#/components/parameters/to"
+        - $ref: "#/components/parameters/q"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  total: { type: integer }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        taken_local: { type: string }
+                        date_uncertain: { type: boolean }
+                        guess:
+                          type: [object, "null"]
+                          properties:
+                            lat: { type: number }
+                            lon: { type: number }
+                            confidence: { type: number, description: 0..1 }
+                            place: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+  /media/location:
+    post:
+      tags: [map]
+      summary: Place your items at a spot (by hand)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids, lat, lon]
+              properties:
+                ids: { type: array, items: { type: integer } }
+                lat: { type: number }
+                lon: { type: number }
+      responses:
+        "200": { $ref: "#/components/responses/Changed" }
+  /media/location/accept:
+    post:
+      tags: [map]
+      summary: Accept the suggested spots of items
+      requestBody: { $ref: "#/components/requestBodies/IDs" }
+      responses:
+        "200": { $ref: "#/components/responses/Changed" }
+  /media/location/restore:
+    post:
+      tags: [map]
+      summary: Back to the camera's GPS (or no location)
+      requestBody: { $ref: "#/components/requestBodies/IDs" }
+      responses:
+        "200": { $ref: "#/components/responses/Changed" }
+  /places:
+    get:
+      tags: [map]
+      summary: Offline place search (name prefix, biggest first)
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    country: { type: string }
+                    lat: { type: number }
+                    lon: { type: number }
+                    population: { type: integer }
+        "503": { description: Place data not loaded yet }
+  /trips:
+    get:
+      tags: [map]
+      summary: Your trips (automatic and edited)
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Trip" } } } } }
+  /trips/{id}:
+    patch:
+      tags: [map]
+      summary: Rename a trip
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody:
+        content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string } } } } }
+      responses:
+        "204": { description: Renamed }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [map]
+      summary: Remove a trip (its photos stay; its shares end)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "204": { description: Removed }
+  /trips/{id}/split:
+    post:
+      tags: [map]
+      summary: Split before an item; the new part keeps the shares
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody:
+        content: { application/json: { schema: { type: object, required: [media_id], properties: { media_id: { type: integer } } } } }
+      responses:
+        "200": { $ref: "#/components/responses/NewID" }
+  /trips/merge:
+    post:
+      tags: [map]
+      summary: Merge trips (and anything between them)
+      requestBody: { $ref: "#/components/requestBodies/IDs" }
+      responses:
+        "200": { $ref: "#/components/responses/NewID" }
+  /trips/reset:
+    post:
+      tags: [map]
+      summary: Undo all trip edits
+      responses:
+        "204": { description: Done }
+  /tiles/sources:
+    get:
+      tags: [map]
+      summary: TileJSON of the world map and downloaded detail regions
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  base: { type: [object, "null"], description: TileJSON }
+                  detail: { type: array, items: { type: object, description: TileJSON } }
+                  base_status: { oneOf: [{ $ref: "#/components/schemas/Region" }, { type: "null" }] }
+        "503": { description: Offline maps disabled }
+  /tiles/{source}/{z}/{x}/{y}:
+    get:
+      tags: [map]
+      summary: A vector tile (y may end in .mvt); 204 when empty
+      parameters:
+        - { name: source, in: path, required: true, schema: { type: string }, description: base or detail-N }
+        - { name: z, in: path, required: true, schema: { type: integer } }
+        - { name: x, in: path, required: true, schema: { type: integer } }
+        - { name: y, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Mapbox vector tile, content: { application/vnd.mapbox-vector-tile: {} } }
+        "204": { description: No data here }
+
+  # ---- sharing ----
+  /albums/{id}/shares:
+    get:
+      tags: [sharing]
+      summary: Who your album is shared with
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Recipient" } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [sharing]
+      summary: Share your album with an account (exact email; view + download)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody: { $ref: "#/components/requestBodies/Email" }
+      responses:
+        "200": { description: Shared, content: { application/json: { schema: { $ref: "#/components/schemas/Recipient" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /albums/{id}/shares/{user}:
+    delete:
+      tags: [sharing]
+      summary: Stop sharing your album with someone
+      parameters: [{ $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/user" }]
+      responses:
+        "204": { description: Done }
+        "404": { $ref: "#/components/responses/Error" }
+  /trips/{id}/shares:
+    get:
+      tags: [sharing]
+      summary: Who your trip is shared with
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Recipient" } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [sharing]
+      summary: Share your trip (follows the trip through edits and rescans)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody: { $ref: "#/components/requestBodies/Email" }
+      responses:
+        "200": { description: Shared, content: { application/json: { schema: { $ref: "#/components/schemas/Recipient" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /trips/{id}/shares/{user}:
+    delete:
+      tags: [sharing]
+      summary: Stop sharing your trip with someone
+      parameters: [{ $ref: "#/components/parameters/id" }, { $ref: "#/components/parameters/user" }]
+      responses:
+        "204": { description: Done }
+        "404": { $ref: "#/components/responses/Error" }
+  /shared:
+    get:
+      tags: [sharing]
+      summary: Albums and trips shared with you, newest first
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Shared" } } } } }
+  /shared/{kind}/{id}:
+    get:
+      tags: [sharing]
+      summary: One share (browse it with shared_album / shared_trip on the list endpoints)
+      parameters: [{ $ref: "#/components/parameters/kind" }, { $ref: "#/components/parameters/id" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Shared" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [sharing]
+      summary: Remove a share from your list
+      parameters: [{ $ref: "#/components/parameters/kind" }, { $ref: "#/components/parameters/id" }]
+      responses:
+        "204": { description: Removed }
+        "404": { $ref: "#/components/responses/Error" }
+
+  # ---- offline maps (admin, browser session only) ----
+  /admin/tiles/regions:
+    get:
+      tags: [offline maps (admin)]
+      summary: World map and detail regions with status
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Region" } } } } }
+    post:
+      tags: [offline maps (admin)]
+      summary: Approve a detail region (queued for download)
+      requestBody: { $ref: "#/components/requestBodies/NewRegion" }
+      responses:
+        "201": { description: Queued, content: { application/json: { schema: { $ref: "#/components/schemas/Region" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /admin/tiles/regions/{id}:
+    delete:
+      tags: [offline maps (admin)]
+      summary: Delete a region (or un-dismiss a suggestion)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "204": { description: Deleted }
+  /admin/tiles/regions/{id}/update:
+    post:
+      tags: [offline maps (admin)]
+      summary: Download a region again from the newest build
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "200": { description: Queued, content: { application/json: { schema: { $ref: "#/components/schemas/Region" } } } }
+  /admin/tiles/suggestions:
+    get:
+      tags: [offline maps (admin)]
+      summary: Suggested detail regions around photos not yet covered
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    places: { type: array, items: { type: string } }
+                    photos: { type: integer }
+                    circles: { type: array, items: { type: array, items: { type: number } }, description: "[lat, lon] centers" }
+                    radius_km: { type: number }
+                    max_zoom: { type: integer }
+                    bbox: { $ref: "#/components/schemas/BBox" }
+                    from: { type: integer }
+                    to: { type: integer }
+  /admin/tiles/estimate:
+    post:
+      tags: [offline maps (admin)]
+      summary: Size of a region before downloading
+      requestBody: { $ref: "#/components/requestBodies/NewRegion" }
+      responses:
+        "200":
+          description: OK
+          content: { application/json: { schema: { type: object, properties: { tiles: { type: integer }, bytes: { type: integer }, build: { type: string } } } } }
+  /admin/tiles/dismissals:
+    post:
+      tags: [offline maps (admin)]
+      summary: Dismiss a suggestion
+      requestBody: { $ref: "#/components/requestBodies/NewRegion" }
+      responses:
+        "201": { description: Dismissed, content: { application/json: { schema: { $ref: "#/components/schemas/Region" } } } }
+  /admin/tiles/base:
+    post:
+      tags: [offline maps (admin)]
+      summary: Download the world map now (if it is missing or failed)
+      responses:
+        "201": { description: Queued, content: { application/json: { schema: { $ref: "#/components/schemas/Region" } } } }
+
+components:
+  securitySchemes:
+    session: { type: apiKey, in: cookie, name: memories_session }
+    bearer: { type: http, scheme: bearer, description: "API token (mem_...)" }
+
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: integer } }
+    user: { name: user, in: path, required: true, schema: { type: integer }, description: Recipient's user id }
+    kind: { name: kind, in: path, required: true, schema: { type: string, enum: [album, trip] } }
+    from: { name: from, in: query, schema: { type: string }, description: "YYYY-MM-DD (local day where taken) or RFC3339 instant" }
+    to: { name: to, in: query, schema: { type: string }, description: Inclusive; same formats as from }
+    q: { name: q, in: query, schema: { type: string }, description: Words matched against path, places, camera and tags }
+    kind_filter: { name: kind, in: query, schema: { type: string, enum: [photo, video] } }
+    root: { name: root, in: query, schema: { type: integer } }
+    folder: { name: folder, in: query, schema: { type: string }, description: Folder inside root (needs root) }
+    recursive: { name: recursive, in: query, schema: { type: string, enum: ["0", "1"] }, description: "0: direct children only" }
+    camera: { name: camera, in: query, schema: { type: string }, description: Exact "Make Model" }
+    country: { name: country, in: query, schema: { type: string } }
+    city: { name: city, in: query, schema: { type: string } }
+    album: { name: album, in: query, schema: { type: integer } }
+    tag: { name: tag, in: query, schema: { type: array, items: { type: string } }, explode: true, description: Repeatable; all must match }
+    gps: { name: gps, in: query, schema: { type: string, enum: ["yes", "no"] } }
+    uncertain: { name: uncertain, in: query, schema: { type: string, enum: ["1"] }, description: Only items with a guessed date }
+    shared_album: { name: shared_album, in: query, schema: { type: integer }, description: Items of an album shared with you instead of your own }
+    shared_trip: { name: shared_trip, in: query, schema: { type: integer }, description: Items of a trip shared with you instead of your own }
+
+  requestBodies:
+    Credentials:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [email, password]
+            properties:
+              email: { type: string }
+              password: { type: string, minLength: 10 }
+    Email:
+      required: true
+      content: { application/json: { schema: { type: object, required: [email], properties: { email: { type: string } } } } }
+    IDs:
+      required: true
+      content: { application/json: { schema: { type: object, required: [ids], properties: { ids: { type: array, items: { type: integer } } } } } }
+    MediaIDs:
+      required: true
+      content: { application/json: { schema: { type: object, required: [media_ids], properties: { media_ids: { type: array, items: { type: integer } } } } } }
+    NewRegion:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [circles, radius_km, max_zoom]
+            properties:
+              name: { type: string }
+              circles: { type: array, items: { type: array, items: { type: number } }, description: "[lat, lon] centers" }
+              radius_km: { type: number }
+              max_zoom: { type: integer }
+
+  responses:
+    Error:
+      description: Error
+      content: { application/json: { schema: { type: object, properties: { error: { type: string } } } } }
+    Changed:
+      description: How many items changed
+      content: { application/json: { schema: { type: object, properties: { changed: { type: integer } } } } }
+    NewID:
+      description: The resulting trip
+      content: { application/json: { schema: { type: object, properties: { id: { type: integer } } } } }
+
+  schemas:
+    BBox:
+      type: array
+      items: { type: number }
+      minItems: 4
+      maxItems: 4
+      description: min lon, min lat, max lon, max lat
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        email: { type: string }
+        is_admin: { type: boolean }
+    Token:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        kind: { type: string, enum: [app, manual] }
+        created_at: { type: integer }
+        last_used_at: { type: integer }
+        expires_at: { type: integer, description: Unix time it stops working if not used before }
+    NewToken:
+      type: object
+      properties:
+        token: { type: string, description: "The secret (mem_...), shown only once" }
+        info: { $ref: "#/components/schemas/Token" }
+        user: { $ref: "#/components/schemas/User" }
+    Root:
+      type: object
+      properties:
+        id: { type: integer }
+        owner_id: { type: integer }
+        owner_email: { type: string }
+        path: { type: string }
+        name: { type: string }
+        last_scan_at: { type: [integer, "null"] }
+        items: { type: integer }
+    Job:
+      type: object
+      properties:
+        id: { type: integer }
+        type: { type: string }
+        status: { type: string, enum: [queued, running, done, failed] }
+        progress: { type: number, description: 0..1 }
+        error: { type: string }
+        created_at: { type: integer }
+    MediaItem:
+      type: object
+      properties:
+        id: { type: integer }
+        root_id: { type: integer }
+        path: { type: string, description: Relative to the library folder }
+        kind: { type: string, enum: [photo, video] }
+        mime: { type: [string, "null"] }
+        width: { type: [integer, "null"] }
+        height: { type: [integer, "null"] }
+        duration: { type: [number, "null"] }
+        taken_at: { type: string, description: RFC3339 UTC }
+        taken_local: { type: [string, "null"], description: Wall-clock time where taken }
+        tz: { type: [string, "null"] }
+        date_source: { type: [string, "null"], enum: [exif, filename, mtime, null] }
+        date_uncertain: { type: boolean }
+        lat: { type: [number, "null"] }
+        lon: { type: [number, "null"] }
+        gps_source: { type: [string, "null"], enum: [exif, interpolated, manual, null] }
+        camera: { type: [string, "null"] }
+        city: { type: [string, "null"] }
+        country: { type: [string, "null"] }
+        district: { type: [string, "null"] }
+    MediaDetail:
+      type: object
+      properties:
+        item: { $ref: "#/components/schemas/MediaItem" }
+        owned: { type: boolean }
+        owner_email: { type: string, description: Only for items shared with you }
+        tags: { type: array, items: { type: object, properties: { id: { type: integer }, name: { type: string } } } }
+        albums: { type: array, items: { type: object, properties: { id: { type: integer }, name: { type: string } } } }
+        camera_location: { type: boolean, description: The camera recorded a location (restorable) }
+        size: { type: integer }
+        root_name: { type: string }
+        folder: { type: string }
+        browser_viewable: { type: boolean }
+        playback: { type: string, enum: [direct, try, transcode] }
+    Album:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        count: { type: integer }
+        cover_id: { type: [integer, "null"] }
+        created_at: { type: integer }
+        shared_with: { type: integer }
+    Trip:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        start: { type: integer }
+        end: { type: integer }
+        auto: { type: boolean, description: Still an untouched automatic trip }
+        items: { type: integer }
+        located: { type: integer }
+        bbox: { oneOf: [{ $ref: "#/components/schemas/BBox" }, { type: "null" }] }
+        shared_with: { type: integer }
+    Recipient:
+      type: object
+      properties:
+        user_id: { type: integer }
+        email: { type: string }
+        since: { type: integer }
+    Shared:
+      type: object
+      properties:
+        kind: { type: string, enum: [album, trip] }
+        id: { type: integer }
+        name: { type: string }
+        owner_email: { type: string }
+        since: { type: integer }
+        items: { type: integer }
+        located: { type: integer }
+        cover_id: { type: [integer, "null"] }
+        start: { type: [integer, "null"] }
+        end: { type: [integer, "null"] }
+        bbox: { oneOf: [{ $ref: "#/components/schemas/BBox" }, { type: "null" }] }
+    Region:
+      type: object
+      properties:
+        id: { type: integer }
+        kind: { type: string, enum: [base, detail] }
+        name: { type: string }
+        status: { type: string, enum: [queued, downloading, ready, failed, dismissed] }
+        circles: { type: array, items: { type: array, items: { type: number } } }
+        radius_km: { type: number }
+        min_zoom: { type: integer }
+        max_zoom: { type: integer }
+        bbox: { $ref: "#/components/schemas/BBox" }
+        build: { type: string }
+        bytes: { type: integer }
+        tiles: { type: integer }
+        error: { type: string }
+        progress: { type: number }
+        served: { type: boolean }
+        updated_at: { type: integer }

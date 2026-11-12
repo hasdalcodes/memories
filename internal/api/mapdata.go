@@ -9,7 +9,7 @@ import (
 	"memories/internal/trips"
 )
 
-func (s *Server) mapRoutes(mux *http.ServeMux) {
+func (s *Server) mapRoutes(mux *routeMux) {
 	authed := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.Auth.Require(h)) }
 	authed("GET /api/v1/map/points", s.mapPoints)
 	authed("GET /api/v1/trips", s.listTrips)

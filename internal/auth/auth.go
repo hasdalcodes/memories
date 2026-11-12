@@ -29,6 +29,8 @@ type User struct {
 	ID      int64  `json:"id"`
 	Email   string `json:"email"`
 	IsAdmin bool   `json:"is_admin"`
+	// ViaToken: authenticated with an API token (no admin actions).
+	ViaToken bool `json:"-"`
 }
 
 type Service struct {
@@ -81,25 +83,9 @@ func (s *Service) Register(ctx context.Context, email, pw string) (User, error) 
 
 // Login verifies credentials and returns a new session token.
 func (s *Service) Login(ctx context.Context, email, pw string) (User, string, error) {
-	email = strings.ToLower(strings.TrimSpace(email))
-	var u User
-	var hash string
-	err := s.DB.QueryRowContext(ctx, `SELECT id, email, pw_hash, is_admin FROM users WHERE email=?`, email).
-		Scan(&u.ID, &u.Email, &hash, &u.IsAdmin)
-	if errors.Is(err, sql.ErrNoRows) {
-		// Burn comparable time so response timing doesn't reveal which emails exist.
-		VerifyPassword(pw, dummyHash)
-		return User{}, "", ErrInvalidCredentials
-	}
+	u, err := s.CheckPassword(ctx, email, pw)
 	if err != nil {
 		return User{}, "", err
-	}
-	ok, err := VerifyPassword(pw, hash)
-	if err != nil {
-		return User{}, "", err
-	}
-	if !ok {
-		return User{}, "", ErrInvalidCredentials
 	}
 	tok, err := s.newSession(ctx, u.ID)
 	return u, tok, err
@@ -159,7 +145,7 @@ func WithUser(ctx context.Context, u User) context.Context {
 // RequireAdmin is Require plus an admin check (403 for non-admins).
 func (s *Service) RequireAdmin(next http.Handler) http.Handler {
 	return s.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if u, _ := UserFrom(r.Context()); !u.IsAdmin {
+		if u, _ := UserFrom(r.Context()); !u.IsAdmin || u.ViaToken {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			w.Write([]byte(`{"error":"admin only"}`))
@@ -176,13 +162,18 @@ func (s *Service) UserExists(ctx context.Context, id int64) (bool, error) {
 	return n > 0, err
 }
 
-// Require rejects requests without a valid session cookie.
+// Require rejects requests without a valid session cookie or API token
+// ("Authorization: Bearer mem_..."; a header that is present must be valid).
 func (s *Service) Require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := r.Cookie(CookieName)
 		var u User
-		if err == nil {
+		var err error
+		if tok, ok := bearer(r.Header.Get("Authorization")); ok {
+			u, err = s.UserForAPIToken(r.Context(), tok)
+		} else if c, cerr := r.Cookie(CookieName); cerr == nil {
 			u, err = s.UserForToken(r.Context(), c.Value)
+		} else {
+			err = cerr
 		}
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")

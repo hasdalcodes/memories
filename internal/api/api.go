@@ -31,18 +31,21 @@ type Server struct {
 	Tiles      TileService // offline map; nil disables the map endpoints
 	Web        fs.FS       // static frontend
 
+	routes     *routeMux // set by Handler; for the API docs test
 	renderOnce sync.Once
 	renderSem  chan struct{}
 }
 
 // Handler returns the root HTTP handler (API + static web).
 func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
+	mux := &routeMux{ServeMux: http.NewServeMux()}
+	s.routes = mux
 
 	mux.HandleFunc("POST /api/v1/auth/register", s.register)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	mux.Handle("GET /api/v1/me", s.Auth.Require(http.HandlerFunc(s.me)))
+	mux.HandleFunc("GET /api/v1/openapi.yaml", serveOpenAPI)
 	s.libraryRoutes(mux)
 	s.mediaRoutes(mux)
 	s.galleryRoutes(mux)
@@ -50,6 +53,8 @@ func (s *Server) Handler() http.Handler {
 	s.tileRoutes(mux)
 	s.mapRoutes(mux)
 	s.locationRoutes(mux)
+	s.shareRoutes(mux)
+	s.accountRoutes(mux)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not found")

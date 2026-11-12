@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { h, toast, confirmDialog, promptDialog } from '../dom.js';
+import { h, fill, modal, toast, confirmDialog, promptDialog } from '../dom.js';
 import { mountMapsAdmin } from '../components/maps-admin.js';
 
 const fmtWhen = (unix) => unix ? new Date(unix * 1000).toLocaleString() : 'never';
@@ -13,6 +13,12 @@ export async function renderSettings(el, { user }) {
     h('section', { class: 'panel' }, h('h2', {}, 'Library folders'), rootsBox),
     h('section', { class: 'panel' }, h('h2', {}, 'Tags'), tagsBox),
   );
+  const tokensBox = h('div');
+  el.append(
+    h('section', { class: 'panel' }, h('h2', {}, 'Apps and API tokens'), tokensBox),
+    h('section', { class: 'panel' }, h('h2', {}, 'Password'), passwordForm()),
+  );
+  drawTokens();
   let maps = null;
   if (user.is_admin) {
     const box = h('section', { class: 'panel' }, h('h2', {}, 'Offline maps'));
@@ -115,6 +121,72 @@ export async function renderSettings(el, { user }) {
           if (!await confirmDialog('Delete tag?', `Remove “${t.name}” from ${t.count} item(s)? The photos are not deleted.`, 'Delete tag', true)) return;
           try { await api(`/tags/${t.id}`, { method: 'DELETE' }); drawTags(); } catch (e) { toast(e.message, true); }
         } }, '×')))) : h('p', { class: 'muted' }, 'No tags yet.'));
+  }
+
+  async function drawTokens() {
+    let tokens;
+    try { tokens = await api('/tokens'); } catch (e) { toast(e.message, true); return; }
+    const day = (unix) => new Date(unix * 1000).toLocaleDateString();
+    const name = h('input', { placeholder: 'e.g. Backup script', 'aria-label': 'Token name', maxlength: '100' });
+    const form = h('form', { class: 'row wrap add-token' }, name, h('button', { class: 'primary' }, 'Create token'));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!name.value.trim()) { name.focus(); return; }
+      let r;
+      try { r = await api('/tokens', { method: 'POST', body: { name: name.value.trim() } }); } catch (ex) { toast(ex.message, true); return; }
+      await showSecret(r.token);
+      drawTokens();
+    });
+    fill(tokensBox,
+      h('p', { class: 'muted small' }, 'Apps sign in with your email and password and appear here by themselves. ',
+        'For scripts, create a token and send it as “Authorization: Bearer <token>”. ',
+        'Tokens can do everything you can except admin tasks, and stop working after 90 days without use or when you change your password.'),
+      tokens.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'tokens' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'Type'), h('th', {}, 'Created'), h('th', {}, 'Last used'), h('th', {}, 'Expires if unused'), h('th', {}))),
+        h('tbody', {}, tokens.map((t) => h('tr', {},
+          h('td', { class: 'break' }, t.name),
+          h('td', {}, t.kind === 'app' ? 'App sign-in' : 'Token'),
+          h('td', {}, day(t.created_at)),
+          h('td', {}, fmtWhen(t.last_used_at)),
+          h('td', {}, day(t.expires_at)),
+          h('td', {}, h('button', { type: 'button', class: 'link danger', onclick: async () => {
+            if (!await confirmDialog('Revoke access?', `“${t.name}” will stop working immediately.`, 'Revoke', true)) return;
+            try { await api(`/tokens/${t.id}`, { method: 'DELETE' }); drawTokens(); } catch (e) { toast(e.message, true); }
+          } }, 'Revoke'))))))) : h('p', { class: 'muted' }, 'No apps or tokens yet.'),
+      form);
+  }
+
+  async function showSecret(secret) {
+    const code = h('code', { class: 'token-secret' }, secret);
+    const copy = h('button', { type: 'button', onclick: async () => {
+      try { await navigator.clipboard.writeText(secret); copy.textContent = 'Copied'; } catch { toast('Copy failed: select the text and copy it', true); }
+    } }, 'Copy');
+    await modal('Your new token', h('div', {},
+      h('p', {}, 'Copy it now: it is shown only once.'), code, copy), [['Done', true, 'primary']]);
+  }
+
+  function passwordForm() {
+    const field = (label, auto) => h('input', { type: 'password', 'aria-label': label, placeholder: label, autocomplete: auto, required: true });
+    const current = field('Current password', 'current-password');
+    const next = field('New password (at least 10 characters)', 'new-password');
+    const again = field('New password again', 'new-password');
+    const err = h('p', { class: 'error small', hidden: true });
+    const form = h('form', { class: 'password-form' },
+      h('p', { class: 'muted small' }, 'Changing your password signs you out everywhere, including this browser, and revokes all apps and tokens.'),
+      h('div', { class: 'row wrap' }, current, next, again, h('button', { class: 'primary' }, 'Change password')), err);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.hidden = true;
+      if (next.value !== again.value) { err.textContent = 'The new passwords don’t match.'; err.hidden = false; return; }
+      if (!await confirmDialog('Change password?', 'You will be signed out everywhere, including here, and all apps and tokens stop working.', 'Change password')) return;
+      try {
+        await api('/auth/password', { method: 'POST', body: { current: current.value, new: next.value } });
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; return; }
+      await modal('Password changed', h('p', {}, 'Sign in again with your new password.'), [['OK', true, 'primary']]);
+      location.hash = '#/gallery';
+      location.reload();
+    });
+    return form;
   }
 
   return { destroy: () => maps?.destroy() };

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 
 	"memories/internal/jobs"
@@ -19,7 +21,7 @@ type Thumbnailer interface {
 	ThumbPath(id int64, size string) (string, bool)
 }
 
-func (s *Server) mediaRoutes(mux *http.ServeMux) {
+func (s *Server) mediaRoutes(mux *routeMux) {
 	authed := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.Auth.Require(h)) }
 	authed("GET /api/v1/media/{id}/thumb", s.thumb)
 	authed("GET /api/v1/media/{id}/original", s.original)
@@ -107,6 +109,9 @@ func (s *Server) original(w http.ResponseWriter, r *http.Request) {
 	it, ok := s.item(w, r)
 	if !ok {
 		return
+	}
+	if r.URL.Query().Get("download") == "1" {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(it.Path)}))
 	}
 	if err := media.ServeFile(w, r, it.Path, it.Mime); err != nil {
 		writeErr(w, http.StatusNotFound, "original file not accessible")

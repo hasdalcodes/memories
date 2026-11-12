@@ -16,12 +16,14 @@ export function openViewer(ids, index, { onClose } = {}) {
   const info = h('aside', { class: 'viewer-info', hidden: !infoOpen });
   info.addEventListener('refresh', (e) => renderInfo(e.detail)); // after a location change
   const counter = h('span', { class: 'muted' });
+  const download = h('a', { class: 'button-link', title: 'Download the original file', download: '' }, 'Download');
   const prev = h('button', { type: 'button', class: 'nav prev', 'aria-label': 'Previous', onclick: () => go(-1) }, '‹');
   const next = h('button', { type: 'button', class: 'nav next', 'aria-label': 'Next', onclick: () => go(1) }, '›');
   const root = h('div', { class: 'viewer', role: 'dialog', 'aria-modal': 'true', tabindex: '-1' },
     h('div', { class: 'viewer-bar' },
       counter,
       h('span', { class: 'spacer' }),
+      download,
       h('button', { type: 'button', onclick: toggleInfo, title: 'Info (i)' }, 'Info'),
       h('button', { type: 'button', onclick: close, title: 'Close (Esc)' }, 'Close'),
     ),
@@ -66,6 +68,7 @@ export function openViewer(ids, index, { onClose } = {}) {
     const my = ++token;
     const id = ids[i];
     counter.textContent = `${i + 1} / ${ids.length}`;
+    download.href = `/api/v1/media/${id}/original?download=1`;
     prev.disabled = i === 0;
     next.disabled = i === ids.length - 1;
     stage.querySelector('video')?.pause();
@@ -132,6 +135,20 @@ export function openViewer(ids, index, { onClose } = {}) {
   function renderInfo(d) {
     const m = d.item;
     const place = [m.city, m.country].filter(Boolean).join(', ');
+    if (d.owned === false) { // shared by someone else: view only
+      fill(info,
+        row('Shared by', d.owner_email),
+        row('Taken', fmtLocal(m.taken_local),
+          h('div', { class: 'muted small' }, [m.tz && `Time zone ${m.tz}`, SOURCES[m.date_source]].filter(Boolean).join(' · '))),
+        row('Place', place || (m.lat != null ? '' : 'No location'),
+          m.district ? h('div', {}, m.district) : null,
+          m.lat != null ? h('div', { class: 'muted small' }, `${m.lat.toFixed(5)}, ${m.lon.toFixed(5)}`) : null),
+        m.camera ? row('Camera', m.camera) : null,
+        row('File', h('div', { class: 'break' }, m.path),
+          h('div', { class: 'muted small' }, [m.width && `${m.width} × ${m.height}`, fmtBytes(d.size),
+            m.duration && `${Math.round(m.duration)} s`].filter(Boolean).join(' · '))));
+      return;
+    }
     fill(info,
       row('Taken', fmtLocal(m.taken_local),
         h('div', { class: 'muted small' }, [m.tz && `Time zone ${m.tz}`, SOURCES[m.date_source]].filter(Boolean).join(' · ')),

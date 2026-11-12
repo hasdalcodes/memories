@@ -17,10 +17,11 @@ type Trip struct {
 	Name    string      `json:"name"`
 	Start   int64       `json:"start"` // unix, inclusive
 	End     int64       `json:"end"`
-	Auto    bool        `json:"auto"`    // still an untouched automatic suggestion
-	Items   int         `json:"items"`   // photos and videos in the trip
-	Located int         `json:"located"` // ... of which have a location
-	BBox    *[4]float64 `json:"bbox"`    // min lon, min lat, max lon, max lat of located items
+	Auto    bool        `json:"auto"`        // still an untouched automatic suggestion
+	Items   int         `json:"items"`       // photos and videos in the trip
+	Located int         `json:"located"`     // ... of which have a location
+	BBox    *[4]float64 `json:"bbox"`        // min lon, min lat, max lon, max lat of located items
+	Shared  int         `json:"shared_with"` // accounts it is shared with
 }
 
 var (
@@ -31,7 +32,8 @@ var (
 // ListTrips returns owner's visible trips in time order with item counts.
 func ListTrips(ctx context.Context, db *sql.DB, owner int64) ([]Trip, error) {
 	rows, err := db.QueryContext(ctx, `SELECT t.id, t.name, t.start_utc, t.end_utc, t.auto,
-			count(m.id), count(m.lat), min(m.lon), min(m.lat), max(m.lon), max(m.lat)
+			count(m.id), count(m.lat), min(m.lon), min(m.lat), max(m.lon), max(m.lat),
+			(SELECT count(*) FROM trip_shares s WHERE s.trip_id = t.id)
 		FROM trips t
 		LEFT JOIN media m ON m.taken_at_utc BETWEEN t.start_utc AND t.end_utc AND m.missing = 0
 			AND m.root_id IN (SELECT id FROM library_roots WHERE owner_id = t.owner_id)
@@ -45,7 +47,7 @@ func ListTrips(ctx context.Context, db *sql.DB, owner int64) ([]Trip, error) {
 	for rows.Next() {
 		var t Trip
 		var b [4]sql.NullFloat64
-		if err := rows.Scan(&t.ID, &t.Name, &t.Start, &t.End, &t.Auto, &t.Items, &t.Located, &b[0], &b[1], &b[2], &b[3]); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Start, &t.End, &t.Auto, &t.Items, &t.Located, &b[0], &b[1], &b[2], &b[3], &t.Shared); err != nil {
 			return nil, err
 		}
 		if b[0].Valid {
@@ -115,7 +117,12 @@ func MergeTrips(ctx context.Context, db *sql.DB, owner int64, ids []int64, p tri
 		}
 		end = max(end, t.end)
 	}
-	// Everything inside the merged span (including hidden spans) is absorbed.
+	// Everything inside the merged span (including hidden spans) is absorbed;
+	// shares of the absorbed trips move to the merged one.
+	orphans, err := takeTripShares(ctx, tx, `t.owner_id = ? AND t.start_utc <= ? AND t.end_utc >= ?`, owner, end, first.start)
+	if err != nil {
+		return 0, err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM trips WHERE owner_id = ? AND start_utc <= ? AND end_utc >= ?`, owner, end, first.start); err != nil {
 		return 0, err
 	}
@@ -138,6 +145,9 @@ func MergeTrips(ctx context.Context, db *sql.DB, owner int64, ids []int64, p tri
 		return 0, err
 	}
 	id, _ := res.LastInsertId()
+	if err := reattachTripShares(ctx, tx, owner, orphans); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
@@ -203,6 +213,11 @@ func SplitTrip(ctx context.Context, db *sql.DB, owner, id, mediaID int64, p trip
 		return 0, err
 	}
 	nid, _ := res.LastInsertId()
+	// Both parts stay shared with whoever had the whole trip.
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO trip_shares(trip_id, user_id, created_at)
+		SELECT ?, user_id, created_at FROM trip_shares WHERE trip_id = ?`, nid, t.id); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
@@ -220,16 +235,25 @@ func HideTrip(ctx context.Context, db *sql.DB, owner, id int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrTripNotFound
 	}
-	return nil
+	// Removing a trip ends its shares.
+	_, err = db.ExecContext(ctx, `DELETE FROM trip_shares WHERE trip_id = ?`, id)
+	return err
 }
 
-// ResetTrips drops every manual edit and recomputes automatic trips.
+// ResetTrips drops every manual edit and recomputes automatic trips. Shares
+// of edited trips move to the automatic trips that replace them.
 func ResetTrips(ctx context.Context, db *sql.DB, owner int64, p trips.Params) error {
+	orphans, err := takeTripShares(ctx, db, `t.owner_id = ? AND t.auto = 0 AND t.hidden = 0`, owner)
+	if err != nil {
+		return err
+	}
 	if _, err := db.ExecContext(ctx, `DELETE FROM trips WHERE owner_id = ? AND auto = 0`, owner); err != nil {
 		return err
 	}
-	_, err := RecomputeTrips(ctx, db, owner, p)
-	return err
+	if _, err := RecomputeTrips(ctx, db, owner, p); err != nil {
+		return err
+	}
+	return reattachTripShares(ctx, db, owner, orphans)
 }
 
 // autoName names a span the way automatic trips are named.

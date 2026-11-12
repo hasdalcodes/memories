@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"memories/internal/library"
 )
 
 var ErrNotFound = errors.New("not found")
@@ -32,8 +34,9 @@ type Item struct {
 	AudioCodec string
 }
 
-// Lookup returns item id only if it belongs to owner (and isn't flagged missing).
-func Lookup(ctx context.Context, db *sql.DB, owner, id int64) (Item, error) {
+// Lookup returns item id if viewer may see it (their own, or shared with
+// them) and it isn't flagged missing. Item.OwnerID tells which.
+func Lookup(ctx context.Context, db *sql.DB, viewer, id int64) (Item, error) {
 	var it Item
 	var root, rel string
 	var mime, vc, ac sql.NullString
@@ -42,7 +45,7 @@ func Lookup(ctx context.Context, db *sql.DB, owner, id int64) (Item, error) {
 	err := db.QueryRowContext(ctx, `SELECT m.id, r.owner_id, r.path, m.rel_path, m.kind, m.mime, m.mtime,
 		m.duration, m.width, m.video_codec, m.audio_codec
 		FROM media m JOIN library_roots r ON r.id = m.root_id
-		WHERE m.id=? AND r.owner_id=? AND m.missing=0`, id, owner).
+		WHERE m.id=? AND m.missing=0 AND `+library.VisibleTo, append([]any{id}, library.VisibleArgs(viewer)...)...).
 		Scan(&it.ID, &it.OwnerID, &root, &rel, &it.Kind, &mime, &it.Mtime, &dur, &w, &vc, &ac)
 	if errors.Is(err, sql.ErrNoRows) {
 		return it, ErrNotFound
@@ -70,7 +73,9 @@ func ServeFile(w http.ResponseWriter, r *http.Request, path, mime string) error 
 		w.Header().Set("Content-Type", mime)
 	}
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("Content-Disposition", "inline")
+	if w.Header().Get("Content-Disposition") == "" { // callers may ask for a download
+		w.Header().Set("Content-Disposition", "inline")
+	}
 	http.ServeContent(w, r, "", st.ModTime(), f)
 	return nil
 }

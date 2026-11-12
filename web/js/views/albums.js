@@ -1,6 +1,9 @@
 import { api } from '../api.js';
 import { h, thumbURL, toast, promptDialog, confirmDialog } from '../dom.js';
 import { mountBrowser } from '../components/browser.js';
+import { shareDialog } from '../components/share.js';
+
+const sharedText = (n) => n ? `Shared with ${n} ${n === 1 ? 'person' : 'people'}` : '';
 
 // #/albums -> album cards; #/albums/{id} -> album contents
 export async function renderAlbums(el, { parts, navigate }) {
@@ -26,7 +29,8 @@ export async function renderAlbums(el, { parts, navigate }) {
     h('a', { class: 'card-link', href: `#/albums/${a.id}` },
       a.cover_id ? h('img', { src: thumbURL(a.cover_id), alt: '', loading: 'lazy' }) : h('div', { class: 'card-empty' }),
       h('div', { class: 'card-title' }, a.name),
-      h('div', { class: 'muted small' }, `${a.count.toLocaleString()} item${a.count === 1 ? '' : 's'}`)))));
+      h('div', { class: 'muted small' }, `${a.count.toLocaleString()} item${a.count === 1 ? '' : 's'}`),
+      a.shared_with ? h('div', { class: 'muted small' }, sharedText(a.shared_with)) : null))));
 }
 
 async function renderAlbum(el, id, navigate) {
@@ -35,10 +39,15 @@ async function renderAlbum(el, id, navigate) {
   if (!album) { el.append(h('p', {}, 'Album not found. ', h('a', { href: '#/albums' }, 'All albums'))); return; }
 
   const title = h('h1', {}, album.name);
+  const shareNote = h('span', { class: 'muted small' }, sharedText(album.shared_with));
   const box = h('section', { class: 'browser' });
   el.append(
     h('nav', { class: 'crumbs' }, h('a', { href: '#/albums' }, 'Albums'), ' / ', album.name),
-    h('div', { class: 'row' }, title, h('span', { class: 'spacer' }),
+    h('div', { class: 'row wrap' }, title, shareNote, h('span', { class: 'spacer' }),
+      h('button', { type: 'button', onclick: async () => {
+        const n = await shareDialog('album', album.id, album.name);
+        if (n != null) shareNote.textContent = sharedText(n);
+      } }, 'Share…'),
       h('button', { type: 'button', onclick: async () => {
         const name = await promptDialog('Rename album', 'Name', album.name);
         if (!name) return;

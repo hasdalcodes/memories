@@ -14,7 +14,7 @@ import (
 	"memories/internal/trips"
 )
 
-func (s *Server) libraryRoutes(mux *http.ServeMux) {
+func (s *Server) libraryRoutes(mux *routeMux) {
 	authed := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.Auth.Require(h)) }
 	admin := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.Auth.RequireAdmin(h)) }
 	authed("GET /api/v1/roots", s.listRoots)
@@ -39,9 +39,10 @@ func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return id, true
 }
 
+// isAdmin: an admin in a browser session (API tokens never get admin rights).
 func isAdmin(r *http.Request) bool {
 	u, _ := auth.UserFrom(r.Context())
-	return u.IsAdmin
+	return u.IsAdmin && !u.ViaToken
 }
 
 // rootFor returns a root the requester may act on: their own, or any for an admin.

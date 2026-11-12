@@ -285,3 +285,24 @@ ol.trips { list-style: none; margin: 0; padding: 0; }
 @media (max-width: 700px) {
   .map-timeline { padding: .4rem .75rem; }
 }
+
+/* Sharing */
+a.tab { text-decoration: none; }
+.tab.active { background: var(--card); color: var(--fg); box-shadow: var(--shadow); }
+.share-head { align-items: center; gap: .5rem 1rem; }
+.share-head h1 { margin: 0; }
+.share-head .tabs { padding: 0; }
+.shared-map { margin-top: .75rem; }
+.shared-map .map-page { height: max(360px, calc(100dvh - var(--topbar-h, 3.6rem) - 10rem));
+  border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.shared-map .map-body { border-top: 0; }
+.read-only .select-day, .read-only .tile .check { display: none; }
+.share-dialog { min-width: min(440px, 80vw); }
+.share-add input { flex: 1; min-width: 0; }
+.share-list { list-style: none; padding: 0; margin: .75rem 0 0; display: grid; gap: .35rem; }
+.share-list li { gap: .5rem; align-items: baseline; }
+.share-email { font-weight: 600; overflow-wrap: anywhere; }
+
+/* Account */
+.token-secret { display: block; padding: .5rem .6rem; margin: .5rem 0; border-radius: 6px; background: var(--tile);
+  font-family: ui-monospace, monospace; font-size: .9em; overflow-wrap: anywhere; user-select: all; }

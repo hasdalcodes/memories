@@ -9,7 +9,7 @@ import (
 	"memories/internal/library"
 )
 
-func (s *Server) locationRoutes(mux *http.ServeMux) {
+func (s *Server) locationRoutes(mux *routeMux) {
 	authed := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.Auth.Require(h)) }
 	authed("GET /api/v1/media/days", s.mediaDays)
 	authed("GET /api/v1/map/unlocated", s.unlocated)
@@ -63,6 +63,10 @@ func (s *Server) mediaDays(w http.ResponseWriter, r *http.Request) {
 func (s *Server) unlocated(w http.ResponseWriter, r *http.Request) {
 	f, ok := s.filterOr400(w, r)
 	if !ok {
+		return
+	}
+	if f.shared { // suggestions would reveal where the owner's other photos are
+		writeErr(w, http.StatusBadRequest, "not available for shared items")
 		return
 	}
 	items, total, err := s.locator().ListUnlocated(r.Context(), uid(r), mediaFrom, f.sql(), f.args)

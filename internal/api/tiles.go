@@ -26,7 +26,7 @@ type TileService interface {
 	Delete(ctx context.Context, id int64) error
 }
 
-func (s *Server) tileRoutes(mux *http.ServeMux) {
+func (s *Server) tileRoutes(mux *routeMux) {
 	authed := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.Auth.Require(s.needTiles(h))) }
 	admin := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.Auth.RequireAdmin(s.needTiles(h))) }
 	// Tiles reveal where photos were taken, so even they need a session.

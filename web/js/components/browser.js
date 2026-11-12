@@ -29,6 +29,8 @@ export function toServerQuery(params) {
 // opts.filters    show the filter bar
 // opts.actions    extra selection actions [[label, fn(ids, reload), cls]]
 // opts.empty      text when nothing matches
+// opts.timeline   show the timeline (default: with the filter bar)
+// opts.readOnly   no selection or edit actions (items shared by someone else)
 export function mountBrowser(el, opts) {
   const selection = new Set();
   let grid = null;
@@ -41,9 +43,10 @@ export function mountBrowser(el, opts) {
     extra: (opts.actions || []).map(([label, fn, cls]) => [label, (ids) => fn(ids, reload), cls]),
   });
   const filterBar = opts.filters ? buildFilters(opts.params, opts.onParams) : null;
-  const timelineBox = opts.filters ? timelineStrip(opts.params, opts.onParams) : null;
-  el.replaceChildren(...[filterBar, timelineBox?.el, bar.el, status, gridEl].filter(Boolean));
-  refreshTagSuggestions();
+  const timelineBox = (opts.timeline ?? opts.filters) ? timelineStrip(opts.params, opts.onParams, opts.base) : null;
+  el.classList.toggle('read-only', !!opts.readOnly);
+  el.replaceChildren(...[filterBar, timelineBox?.el, opts.readOnly ? null : bar.el, status, gridEl].filter(Boolean));
+  if (!opts.readOnly) refreshTagSuggestions();
 
   async function reload() {
     const q = toServerQuery(opts.params || new URLSearchParams());
@@ -145,14 +148,16 @@ export function buildFilters(params, onParams) {
 
 // timelineStrip: a collapsible timeline over the gallery; its range is the
 // from/to filter (so it carries over to the map).
-function timelineStrip(params, onParams) {
+function timelineStrip(params, onParams, base) {
   let open = true;
   try { open = localStorage.getItem('gallery.timeline') !== '0'; } catch {}
   const body = h('div');
   const el = h('details', { class: 'timeline-strip', open: open || undefined }, h('summary', {}, 'Timeline'), body);
   el.addEventListener('toggle', () => { try { localStorage.setItem('gallery.timeline', el.open ? '1' : '0'); } catch {} });
   const tl = createTimeline(body, { onRange: (from, to) => onParams(withRange(params, from, to)) });
-  api('/media/days?' + toServerQuery(withoutRange(params))).then((r) => {
+  const q = toServerQuery(withoutRange(params));
+  for (const [k, v] of base || []) q.append(k, v);
+  api('/media/days?' + q).then((r) => {
     tl.setDays(r.days);
     const { from, to } = rangeOf(params);
     tl.setRange(from, to);

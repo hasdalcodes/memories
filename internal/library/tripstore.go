@@ -85,10 +85,21 @@ func RecomputeTrips(ctx context.Context, db *sql.DB, owner int64, p trips.Params
 			return 0, err
 		}
 	}
+	// Changed trips get new rows; their shares move to whatever trip now
+	// covers that time.
+	var orphans []orphanShare
 	for _, id := range old {
+		o, err := takeTripShares(ctx, tx, `t.id = ?`, id)
+		if err != nil {
+			return 0, err
+		}
+		orphans = append(orphans, o...)
 		if _, err := tx.Exec(`DELETE FROM trips WHERE id=?`, id); err != nil {
 			return 0, err
 		}
+	}
+	if err := reattachTripShares(ctx, tx, owner, orphans); err != nil {
+		return 0, err
 	}
 	return len(spans), tx.Commit()
 }

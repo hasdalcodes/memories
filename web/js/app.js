@@ -5,6 +5,7 @@ import { renderFolders } from './views/folders.js';
 import { renderAlbums } from './views/albums.js';
 import { renderSettings } from './views/settings.js';
 import { renderMap } from './views/map.js';
+import { renderShared } from './views/shared.js';
 
 const view = document.getElementById('view');
 const nav = document.getElementById('nav');
@@ -25,6 +26,7 @@ const routes = {
   albums: renderAlbums,
   settings: renderSettings,
   map: renderMap,
+  shared: renderShared,
 };
 
 // "#/albums/3?x=1" -> {name: "albums", parts: ["3"], params}
@@ -39,6 +41,10 @@ function navigate(hash) {
 }
 
 function setUser(u) {
+  if (u?.id !== user?.id) { // a message (and its Undo) belongs to whoever was signed in
+    const t = document.getElementById('toast');
+    if (t) t.className = '';
+  }
   user = u;
   nav.hidden = logoutBtn.hidden = !u;
   who.textContent = u ? u.email + (u.is_admin ? ' (admin)' : '') : '';

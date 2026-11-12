@@ -15,7 +15,7 @@ import (
 
 const maxBulk = 10000
 
-func (s *Server) albumRoutes(mux *http.ServeMux) {
+func (s *Server) albumRoutes(mux *routeMux) {
 	authed := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.Auth.Require(h)) }
 	authed("GET /api/v1/albums", s.listAlbums)
 	authed("POST /api/v1/albums", s.createAlbum)
@@ -36,6 +36,7 @@ type album struct {
 	Count     int    `json:"count"`
 	CoverID   *int64 `json:"cover_id"`
 	CreatedAt int64  `json:"created_at"`
+	Shared    int    `json:"shared_with"` // accounts it is shared with
 }
 
 func cleanName(n string) (string, error) {
@@ -51,7 +52,8 @@ func (s *Server) listAlbums(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT a.id, a.name, a.created_at,
 		(SELECT count(*) FROM album_items ai JOIN media m ON m.id = ai.media_id WHERE ai.album_id = a.id AND m.missing = 0),
 		COALESCE(a.cover_media_id, (SELECT m.id FROM album_items ai JOIN media m ON m.id = ai.media_id
-			WHERE ai.album_id = a.id AND m.missing = 0 ORDER BY m.taken_at_utc DESC LIMIT 1))
+			WHERE ai.album_id = a.id AND m.missing = 0 ORDER BY m.taken_at_utc DESC LIMIT 1)),
+		(SELECT count(*) FROM album_shares s WHERE s.album_id = a.id)
 		FROM albums a WHERE a.owner_id = ? ORDER BY a.created_at DESC, a.id DESC`, uid(r))
 	if err != nil {
 		s.internal(w, err)
@@ -61,7 +63,7 @@ func (s *Server) listAlbums(w http.ResponseWriter, r *http.Request) {
 	out := []album{}
 	for rows.Next() {
 		var a album
-		if err := rows.Scan(&a.ID, &a.Name, &a.CreatedAt, &a.Count, &a.CoverID); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.CreatedAt, &a.Count, &a.CoverID, &a.Shared); err != nil {
 			s.internal(w, err)
 			return
 		}

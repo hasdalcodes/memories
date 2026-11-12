@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"memories/internal/library"
 )
 
 // filter is a parsed set of media query parameters, shared by every list-style
@@ -23,9 +25,12 @@ import (
 //	gps          yes | no
 //	uncertain    1 = only items with a guessed date
 //	q            free text over path, place, camera and tags
+//	shared_album, shared_trip  instead of the user's own media: the items of an
+//	             album / trip shared with them (nothing if they aren't a member)
 type filter struct {
-	where []string
-	args  []any
+	where  []string
+	args   []any
+	shared bool // scoped to a share instead of the user's own media
 }
 
 const mediaFrom = `FROM media m JOIN library_roots r ON r.id = m.root_id`
@@ -33,6 +38,22 @@ const mediaFrom = `FROM media m JOIN library_roots r ON r.id = m.root_id`
 func parseFilter(q url.Values, owner int64) (filter, error) {
 	f := filter{where: []string{"r.owner_id = ?", "m.missing = 0"}, args: []any{owner}}
 	add := func(cond string, args ...any) { f.where = append(f.where, cond); f.args = append(f.args, args...) }
+
+	for _, kind := range []string{library.KindAlbum, library.KindTrip} {
+		v := q.Get("shared_" + kind)
+		if v == "" {
+			continue
+		}
+		if f.shared {
+			return f, fmt.Errorf("use one of shared_album or shared_trip")
+		}
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return f, fmt.Errorf("shared_%s: invalid id", kind)
+		}
+		cond, args, _ := library.SharedScope(kind, id, owner)
+		f.where[0], f.args, f.shared = cond, args, true
+	}
 
 	// A plain date means a calendar day *where the photo was taken* (local
 	// capture time); an RFC3339 value is an exact instant.

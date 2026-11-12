@@ -11,10 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"memories/internal/library"
 	"memories/internal/media"
 )
 
-func (s *Server) galleryRoutes(mux *http.ServeMux) {
+func (s *Server) galleryRoutes(mux *routeMux) {
 	authed := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.Auth.Require(h)) }
 	authed("GET /api/v1/media", s.listMedia)
 	authed("GET /api/v1/media/index", s.mediaIndex)
@@ -243,14 +244,16 @@ func (s *Server) mediaDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner := uid(r)
-	row := s.DB.QueryRowContext(r.Context(), "SELECT "+itemCols+", m.size, r.name "+mediaFrom+
-		" WHERE m.id = ? AND r.owner_id = ? AND m.missing = 0", id, owner)
+	// Own items, or items shared with the user (see library.VisibleTo).
+	row := s.DB.QueryRowContext(r.Context(), "SELECT "+itemCols+", m.size, r.name, r.owner_id, u.email "+mediaFrom+
+		" JOIN users u ON u.id = r.owner_id WHERE m.id = ? AND m.missing = 0 AND "+library.VisibleTo,
+		append([]any{id}, library.VisibleArgs(owner)...)...)
 	var m mediaItem
-	var t, size int64
-	var rootName, cam string
+	var t, size, itemOwner int64
+	var rootName, cam, ownerEmail string
 	err := row.Scan(&m.ID, &m.RootID, &m.Path, &m.Kind, &m.Mime, &m.Width, &m.Height, &m.Duration, &t,
 		&m.TakenLocal, &m.TZ, &m.DateSource, &m.DateUncertain, &m.Lat, &m.Lon, &m.GPSSource, &cam, &m.City, &m.Country, &m.District,
-		&size, &rootName)
+		&size, &rootName, &itemOwner, &ownerEmail)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
@@ -263,6 +266,24 @@ func (s *Server) mediaDetail(w http.ResponseWriter, r *http.Request) {
 		m.Camera = &cam
 	}
 	m.TakenAt = time.Unix(t, 0).UTC().Format(time.RFC3339)
+	if itemOwner != owner {
+		// Shared with this user: no owner's tags, albums or folder layout.
+		m.Path = path.Base(m.Path)
+		m.RootID = 0
+		resp := map[string]any{
+			"item": m, "tags": []tagRef{}, "albums": []albumRef{},
+			"owned": false, "owner_email": ownerEmail,
+			"camera_location": false, "size": size,
+			"browser_viewable": m.Kind == "photo" && m.Mime != nil && browserImage(*m.Mime),
+		}
+		if m.Kind == "video" {
+			if it, err := media.Lookup(r.Context(), s.DB, owner, id); err == nil {
+				resp["playback"] = media.PlaybackFor(it.Mime, it.VideoCodec, it.AudioCodec)
+			}
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
 
 	tags := []tagRef{}
 	rows, err := s.DB.QueryContext(r.Context(), `SELECT t.id, t.name FROM tags t JOIN media_tags mt ON mt.tag_id = t.id
@@ -294,7 +315,7 @@ func (s *Server) mediaDetail(w http.ResponseWriter, r *http.Request) {
 	var cameraGPS bool
 	s.DB.QueryRowContext(r.Context(), `SELECT exif_lat IS NOT NULL FROM media WHERE id = ?`, id).Scan(&cameraGPS)
 	resp := map[string]any{
-		"item": m, "tags": tags, "albums": albums,
+		"item": m, "tags": tags, "albums": albums, "owned": true,
 		"camera_location": cameraGPS,
 		"size":            size, "root_name": rootName, "folder": path.Dir(m.Path),
 		"browser_viewable": m.Kind == "photo" && m.Mime != nil && browserImage(*m.Mime),

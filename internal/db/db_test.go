@@ -20,7 +20,7 @@ func TestMigrateIdempotentAndFKs(t *testing.T) {
 
 	var n int
 	d.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&n)
-	if n != 7 {
+	if n != 8 {
 		t.Fatalf("migrations recorded = %d", n)
 	}
 	if _, err := d.Exec(`INSERT INTO library_roots(owner_id, path, name) VALUES (999, '/x', 'x')`); err == nil {
