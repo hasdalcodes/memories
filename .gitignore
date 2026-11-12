@@ -1,0 +1,7 @@
+/data/
+/cache/
+/tiles/
+/memories
+*.db
+*.db-*
+dev.yaml
