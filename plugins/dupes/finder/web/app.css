@@ -1,0 +1,38 @@
+/* Duplicates plugin. Uses the core's colour variables. */
+.dupes-status { margin-bottom: .8rem; }
+.dupes-progress { width: 100%; margin-top: .5rem; }
+.dupes-controls { margin-bottom: .6rem; }
+.dupes-strict input[type=range] { width: min(320px, 50vw); }
+.dupes-summary { margin-bottom: .8rem; min-height: 2.2rem; }
+.dupes-group { padding: .8rem; }
+.dupes-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: .7rem; margin-top: .6rem; }
+.dupes-tile { margin: 0; border: 2px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
+.dupes-tile.keep { border-color: var(--accent); }
+.dupes-tile.remove { border-color: var(--danger); }
+.dupes-tile.remove .dupes-thumb img { opacity: .75; }
+.dupes-thumb { display: block; width: 100%; padding: 0; border: 0; background: var(--tile); cursor: zoom-in; aspect-ratio: 4 / 3; }
+.dupes-thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.dupes-tile figcaption { padding: .45rem .55rem .55rem; display: grid; gap: .15rem; }
+.dupes-pick { gap: .8rem; margin-bottom: .15rem; }
+.dupes-pick label { gap: .3rem; }
+.dupes-chip { padding: .1rem .5rem; font-size: .8em; }
+.dupes-chip.good { background: color-mix(in srgb, var(--accent) 18%, var(--tile)); }
+.dupes-chip.warnchip { background: color-mix(in srgb, var(--warn) 22%, var(--tile)); }
+.dupes-tile .chips { margin: .2rem 0 0; }
+.dupes-dismissed { list-style: none; padding: 0; margin: 0; display: grid; gap: .4rem; max-height: 60vh; overflow: auto; }
+.dupes-dismissed img { width: 48px; height: 48px; object-fit: cover; border-radius: 4px; }
+.dupes-compare { width: min(1400px, calc(100vw - 1.5rem)); max-height: calc(100vh - 1.5rem); border: 1px solid var(--line);
+  border-radius: 10px; background: var(--card); color: var(--fg); padding: 1rem; box-shadow: var(--shadow); }
+.dupes-compare::backdrop { background: rgb(0 0 0 / .6); }
+.dupes-compare h2 { margin: 0; }
+.dupes-compare .chips { margin: 0; }
+.dupes-panes { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin-top: .6rem; }
+.dupes-pane { height: min(62vh, 700px); overflow: hidden; background: var(--tile); border-radius: 6px; display: grid; place-items: center;
+  touch-action: none; cursor: grab; }
+.dupes-pane img { width: 100%; height: 100%; object-fit: contain; transform-origin: center; user-select: none; }
+.dupes-panes.info > div { display: grid; gap: .15rem; align-content: start; }
+.dupes-panes.info .dupes-chip { justify-self: start; }
+@media (max-width: 640px) {
+  .dupes-panes { grid-template-columns: 1fr; }
+  .dupes-pane { height: 38vh; }
+}

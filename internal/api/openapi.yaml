@@ -35,6 +35,8 @@ tags:
   - name: files
     description: Move, rename, delete (trash), edited copies, dates and texts, history and undo
   - name: offline maps (admin)
+  - name: plugins
+    description: Runtime plugins. Each running plugin serves its own API under /api/v1/modules/{name}/ (signed in); see the plugin's README.
 
 paths:
   # ---- account ----
@@ -1032,6 +1034,56 @@ paths:
           content: { application/json: { schema: { type: object, properties: { queued: { type: integer } } } } }
 
 
+  # ---- plugins ----
+  /modules:
+    get:
+      tags: [plugins]
+      summary: Running plugins (for the nav and their APIs)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    version: { type: string }
+                    label: { type: string, description: Nav link text (plugins with a page) }
+                    entry: { type: string, description: "URL of the page's ES module, e.g. /m/dupes/app.js" }
+                    api: { type: string, description: "Base URL of the plugin's API, e.g. /api/v1/modules/dupes" }
+  /admin/plugins:
+    get:
+      tags: [plugins]
+      summary: Plugin files found in plugins_dir with their state (admin)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dir: { type: string }
+                  plugins: { type: array, items: { $ref: "#/components/schemas/PluginStatus" } }
+  /admin/plugins/{file}:
+    put:
+      tags: [plugins]
+      summary: Switch a plugin on or off; takes effect at the next start (admin)
+      parameters:
+        - { name: file, in: path, required: true, schema: { type: string }, description: "e.g. dupes.so" }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [enabled], properties: { enabled: { type: boolean } } } } }
+      responses:
+        "200":
+          description: The new state
+          content: { application/json: { schema: { $ref: "#/components/schemas/PluginStatus" } } }
+        "404": { $ref: "#/components/responses/Error" }
+
+
 components:
   securitySchemes:
     session: { type: apiKey, in: cookie, name: memories_session }
@@ -1150,6 +1202,17 @@ components:
       content: { application/json: { schema: { type: object, properties: { id: { type: integer } } } } }
 
   schemas:
+    PluginStatus:
+      type: object
+      properties:
+        file: { type: string }
+        name: { type: string, description: Known once it has been loaded }
+        version: { type: string }
+        label: { type: string }
+        enabled: { type: boolean }
+        state: { type: string, enum: [loaded, disabled, failed] }
+        error: { type: string }
+        restart: { type: boolean, description: The switch changes at the next start }
     Planned:
       type: object
       properties:

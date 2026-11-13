@@ -53,6 +53,12 @@ func buildServer(dir string) (string, error) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build: %v\n%s", err, out)
 	}
+	// The duplicate-finder plugin, built the same way (as scripts/build.sh does).
+	plug := exec.Command("go", "build", "-buildmode=plugin", "-o", filepath.Join(dir, "plugins", "dupes.so"), "./plugins/dupes")
+	plug.Dir = ".."
+	if out, err := plug.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go build plugin: %v\n%s", err, out)
+	}
 	return bin, nil
 }
 
@@ -66,6 +72,10 @@ type env struct {
 	mu    sync.Mutex
 	logs  []string // browser console errors, exceptions, HTTP >= 400
 	shots int
+
+	bin, cfgPath string
+	srv          *exec.Cmd
+	logf         *os.File
 }
 
 func freePort(t *testing.T) int {
@@ -114,6 +124,7 @@ func start(t *testing.T, setupLib func(dir string) error) *env {
 data_dir: %[2]s/data
 cache_dir: %[2]s/cache
 geonames_file: %[2]s/data/places.txt
+plugins_dir: %[2]s/plugins
 allowed_roots: [%[3]q]
 tiles:
   dir: %[2]s/tiles
@@ -130,36 +141,11 @@ tiles:
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := exec.Command(bin, "-config", cfgPath)
-	srv.Stdout, srv.Stderr = logf, logf
-	killWithParent(srv)
-	if err := srv.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		srv.Process.Signal(os.Interrupt)
-		done := make(chan struct{})
-		go func() { srv.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			srv.Process.Kill()
-			<-done
-		}
-		logf.Close()
-	})
+	e.bin, e.cfgPath, e.logf = bin, cfgPath, logf
 	e.base = fmt.Sprintf("http://127.0.0.1:%d/", port)
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		res, err := http.Get(e.base)
-		if err == nil {
-			res.Body.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("server did not start: %v (see %s/server.log)", err, dir)
-		}
-		time.Sleep(100 * time.Millisecond)
+	t.Cleanup(func() { e.stopServer(); logf.Close() })
+	if err := e.startServer(); err != nil {
+		t.Fatal(err)
 	}
 
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
@@ -389,5 +375,54 @@ func (s *stepT) shot(name string) {
 	if err := chromedp.Run(s.e.ctx, chromedp.CaptureScreenshot(&png)); err == nil {
 		os.MkdirAll(dir, 0o755)
 		os.WriteFile(filepath.Join(dir, safeName(name)+".png"), png, 0o644)
+	}
+}
+
+// startServer runs the server binary and waits until it answers.
+func (e *env) startServer() error {
+	srv := exec.Command(e.bin, "-config", e.cfgPath)
+	srv.Stdout, srv.Stderr = e.logf, e.logf
+	killWithParent(srv)
+	if err := srv.Start(); err != nil {
+		return err
+	}
+	e.srv = srv
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		res, err := http.Get(e.base)
+		if err == nil {
+			res.Body.Close()
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("server did not start: %v (see %s/server.log)", err, e.dir)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// stopServer interrupts the server and waits for it to exit.
+func (e *env) stopServer() {
+	if e.srv == nil {
+		return
+	}
+	e.srv.Process.Signal(os.Interrupt)
+	done := make(chan struct{})
+	go func() { e.srv.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		e.srv.Process.Kill()
+		<-done
+	}
+	e.srv = nil
+}
+
+// restartServer stops and starts the server (same data, same port).
+func (s *stepT) restartServer() {
+	s.Helper()
+	s.e.stopServer()
+	if err := s.e.startServer(); err != nil {
+		s.Fatal(err)
 	}
 }

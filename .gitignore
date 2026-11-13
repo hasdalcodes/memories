@@ -5,3 +5,5 @@
 *.db
 *.db-*
 dev.yaml
+/bin/
+/plugins/*.so

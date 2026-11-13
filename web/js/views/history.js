@@ -4,7 +4,7 @@ import { undoOp } from '../components/fileops.js';
 
 const KIND = {
   move: 'Move', rename: 'Rename', delete: 'Delete', restore: 'Restore', edit: 'Edit',
-  date: 'Date', location: 'Location', text: 'Title', tags: 'Tags',
+  date: 'Date', location: 'Location', text: 'Title', tags: 'Tags', dedupe: 'Duplicates',
 };
 
 // #/history — every change to files and metadata, newest first, with undo.

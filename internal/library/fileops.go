@@ -566,3 +566,6 @@ func (f *Files) undoPlaces(ctx context.Context, tx *sql.Tx, owner int64, items [
 	}
 	return problems
 }
+
+// CanRemove explains why the file at abs can't be moved or deleted, or "".
+func CanRemove(abs string) string { return canMove(abs) }

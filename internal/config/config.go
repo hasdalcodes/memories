@@ -46,7 +46,10 @@ type Config struct {
 	// LocationGuessWindow: photos without GPS get a suggested spot only from
 	// located photos taken at most this long before or after them.
 	LocationGuessWindow time.Duration `yaml:"location_guess_window"`
-	Tiles               Tiles         `yaml:"tiles"`
+	// PluginsDir holds plugin .so files (built by scripts/build.sh); the
+	// admin enables them in Settings.
+	PluginsDir string `yaml:"plugins_dir"`
+	Tiles      Tiles  `yaml:"tiles"`
 }
 
 // Default returns a config with sensible defaults rooted in dir.
@@ -62,6 +65,7 @@ func Default(dir string) Config {
 		TripTimeGap:         12 * time.Hour,
 		TripDistKm:          200,
 		LocationGuessWindow: time.Hour,
+		PluginsDir:          filepath.Join(dir, "plugins"),
 		Tiles: Tiles{
 			Dir:              filepath.Join(dir, "tiles"),
 			BaseMaxZoom:      7,
@@ -88,6 +92,10 @@ func Load(path string) (Config, error) {
 		}
 		if err := yaml.Unmarshal(b, &c); err != nil {
 			return c, fmt.Errorf("parse config: %w", err)
+		}
+		// plugins_dir is relative to the config file.
+		if c.PluginsDir != "" && !filepath.IsAbs(c.PluginsDir) {
+			c.PluginsDir = filepath.Join(base, c.PluginsDir)
 		}
 	}
 	return c, c.Validate()

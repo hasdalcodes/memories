@@ -23,6 +23,7 @@ import (
 	"memories/internal/jobs"
 	"memories/internal/library"
 	"memories/internal/media"
+	"memories/internal/plugins"
 	"memories/internal/thumbs"
 	"memories/internal/tiles"
 	"memories/internal/trips"
@@ -77,7 +78,12 @@ func main() {
 	}
 	tileSvc := &tiles.Service{DB: database, Dir: cfg.Tiles.Dir, Log: log, Cfg: cfg.Tiles}
 	srv.Tiles = tileSvc
-	hs := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	handler := srv.Handler()
+	srv.Plugins = loadPlugins(cfg, database, srv, log)
+	if srv.Plugins != nil {
+		defer srv.Plugins.Close()
+	}
+	hs := &http.Server{Addr: cfg.Listen, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -145,4 +151,22 @@ func checkTools(log *slog.Logger) {
 			log.Warn("external tool not found in PATH; scanning/media features will fail", "tool", t)
 		}
 	}
+}
+
+// loadPlugins starts the enabled plugins of cfg.PluginsDir. Failures are
+// logged and shown on the admin page; the server runs without them.
+func loadPlugins(cfg config.Config, database *sql.DB, srv *api.Server, log *slog.Logger) *plugins.Manager {
+	ro, err := db.OpenReadOnly(filepath.Join(cfg.DataDir, "memories.db"))
+	if err != nil {
+		log.Error("plugins disabled: no read-only database handle", "err", err)
+		return nil
+	}
+	pm := &plugins.Manager{
+		Dir: cfg.PluginsDir, DataDir: cfg.DataDir, CacheDir: cfg.CacheDir,
+		DB: database, Log: log, Services: srv.PluginServices(ro),
+	}
+	if err := pm.Load(context.Background()); err != nil {
+		log.Error("plugins", "dir", cfg.PluginsDir, "err", err)
+	}
+	return pm
 }

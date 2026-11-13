@@ -427,6 +427,70 @@ func TestFlow(t *testing.T) {
 		if got := s.str(`fetch('/api/v1/media?q=Fourvière').then(r => r.json()).then(j => j.items.map(i => i.path).join(','))`); !strings.HasSuffix(got, "-edit.jpg") || strings.Contains(got, ",") {
 			s.Fatalf("title after undo found on: %s", got)
 		}
+	}) && e.step("enable the duplicates plugin", func(s *stepT) {
+		s.open("#/settings")
+		s.wait("plugin listed", `[...document.querySelectorAll('table.plugins tr')].some(tr => tr.textContent.includes('dupes.so') && tr.textContent.includes('Off'))`, 10*time.Second)
+		s.eval(`document.querySelector('input[aria-label="Enable dupes.so"]').click()`, nil)
+		s.wait("restart note", `document.querySelector('table.plugins')?.textContent.includes('Starts after a restart')`, 10*time.Second)
+		s.restartServer()
+		s.run("reload", chromedp.Reload()) // same URL: a full reload picks up the plugin
+		s.wait("plugin running", `[...document.querySelectorAll('table.plugins tr')].some(tr => tr.textContent.includes('Duplicates') && tr.textContent.includes('Running'))`, 10*time.Second)
+		s.eval(`document.querySelector('table.plugins').scrollIntoView()`, nil)
+		s.shot("plugins-settings")
+		s.wait("nav link", `[...document.querySelectorAll('#nav a')].some(a => a.textContent === 'Duplicates')`, 5*time.Second)
+		// Look-alike photos: a camera original, a smaller phone copy a second
+		// later, and an unrelated photo.
+		day := time.Date(2024, 6, 1, 9, 0, 0, 0, time.UTC)
+		dir := filepath.Join(e.lib, "Dupes")
+		for _, err := range []error{
+			os.MkdirAll(filepath.Join(dir, "phone"), 0o755),
+			testmedia.WriteScene(filepath.Join(dir, "beach.jpg"), 800, 600, 1, 90, testmedia.EXIF{Make: "Canon", Taken: day}, day),
+			testmedia.WriteScene(filepath.Join(dir, "phone", "IMG_0001.jpg"), 400, 300, 1, 50, testmedia.EXIF{Taken: day.Add(time.Second)}, day),
+			testmedia.WriteScene(filepath.Join(dir, "forest.jpg"), 800, 600, 7, 90, testmedia.EXIF{Taken: day.Add(time.Hour)}, day),
+		} {
+			if err != nil {
+				s.Fatal(err)
+			}
+		}
+		s.click("main button", "Scan now")
+		s.toast("finished", 60*time.Second)
+	}) && e.step("find and remove duplicates", func(s *stepT) {
+		s.click("#nav a", "Duplicates")
+		s.wait("plugin page", `[...document.querySelectorAll('main button.primary')].some(b => b.textContent.includes('Find duplicates') && !b.disabled)`, 10*time.Second)
+		s.click("main button.primary", "Find duplicates")
+		const beach = `[...document.querySelectorAll('.dupes-group')].find(g => g.textContent.includes('beach.jpg'))`
+		s.wait("beach group", beach, 60*time.Second)
+		if got := s.str(`[...` + beach + `.querySelectorAll('.dupes-tile strong')].map(e => e.textContent).join(',')`); got != "beach.jpg,IMG_0001.jpg" {
+			s.Fatalf("group members %q", got)
+		}
+		if got := s.str(beach + `.querySelector('.dupes-tile.keep strong').textContent`); got != "beach.jpg" {
+			s.Fatalf("keeper %q", got)
+		}
+		if !strings.Contains(s.str(beach+`.textContent`), "same moment") {
+			s.Fatal("no 'same moment' badge")
+		}
+		s.wait("thumbnails", `[...`+beach+`.querySelectorAll('img')].every(i => i.complete && i.naturalWidth > 0)`, 10*time.Second)
+		s.shot("duplicates")
+		s.eval(beach+`.querySelector('button:not(.danger)').click()`, nil) // Compare
+		s.wait("compare", `[...document.querySelectorAll('dialog.dupes-compare img')].filter(i => i.complete && i.naturalWidth > 0).length === 2`, 10*time.Second)
+		s.click("dialog.dupes-compare button", "+")
+		s.wait("both zoomed", `[...document.querySelectorAll('dialog.dupes-compare img')].every(i => i.style.transform.includes('scale(1.25)'))`, 5*time.Second)
+		s.shot("duplicates-compare")
+		s.click("dialog.dupes-compare button", "Close")
+		s.eval(beach+`.querySelector('button.danger').click()`, nil)
+		s.wait("confirm", `document.querySelector('dialog[open]')?.textContent.includes('will be moved to the Trash')`, 10*time.Second)
+		s.confirm()
+		s.toast("Moved 1 duplicate to the Trash", 10*time.Second)
+		if len(globFiles(s, e.lib, "Dupes/phone/IMG_0001.jpg")) != 0 {
+			s.Fatal("duplicate still on disk")
+		}
+		s.wait("group gone", `!`+beach, 10*time.Second)
+		s.click("#toast button", "Undo")
+		s.toast("Undone", 10*time.Second)
+		s.wait("group back", beach, 10*time.Second)
+		if len(globFiles(s, e.lib, "Dupes/phone/IMG_0001.jpg")) != 1 {
+			s.Fatal("undo did not bring the duplicate back")
+		}
 	})
 }
 

@@ -42,7 +42,7 @@ func (f *Files) Undo(ctx context.Context, owner, op int64, withLater bool) (Undo
 		}
 		res.Undone = append(res.Undone, x.ID)
 		res.Problems = append(res.Problems, p...)
-		trips = trips || x.Kind == OpDate || x.Kind == OpLocation || x.Kind == OpDelete || x.Kind == OpRestore || x.Kind == OpEdit
+		trips = trips || x.Kind == OpDate || x.Kind == OpLocation || x.Kind == OpDelete || x.Kind == OpRestore || x.Kind == OpEdit || x.Kind == OpDedupe
 	}
 	if trips {
 		RecomputeTrips(ctx, f.DB, owner, f.Trips)
@@ -70,6 +70,8 @@ func (f *Files) undoOne(ctx context.Context, owner int64, o Operation) ([]string
 	switch o.Kind {
 	case OpMove, OpRename, OpDelete:
 		problems = f.undoPlaces(ctx, tx, owner, items)
+	case OpDedupe:
+		problems = f.undoDedupe(ctx, tx, owner, items)
 	case OpRestore, OpEdit:
 		problems = f.retrash(ctx, tx, owner, items)
 	default: // metadata

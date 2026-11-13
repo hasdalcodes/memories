@@ -92,3 +92,33 @@ func migrate(d *sql.DB) error {
 	}
 	return nil
 }
+
+// OpenPlain opens (creating if needed) a SQLite file without the core
+// migrations: plugins keep their own data this way.
+func OpenPlain(path string) (*sql.DB, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	d, err := sql.Open("sqlite3", "file:"+path+"?_foreign_keys=on&_journal_mode=WAL&_busy_timeout=5000")
+	if err != nil {
+		return nil, err
+	}
+	if err := d.Ping(); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+// OpenReadOnly opens an existing database file so that every write fails.
+func OpenReadOnly(path string) (*sql.DB, error) {
+	d, err := sql.Open("sqlite3", "file:"+path+"?mode=ro&_query_only=true&_busy_timeout=5000")
+	if err != nil {
+		return nil, err
+	}
+	if err := d.Ping(); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d, nil
+}

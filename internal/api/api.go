@@ -16,6 +16,7 @@ import (
 	"memories/internal/jobs"
 	"memories/internal/library"
 	"memories/internal/media"
+	"memories/internal/plugins"
 )
 
 type Server struct {
@@ -30,6 +31,7 @@ type Server struct {
 	Transcoder *media.Transcoder
 	Tiles      TileService         // offline map; nil disables the map endpoints
 	Meta       *library.MetaWriter // writes metadata into files; created by Handler when nil (then not running)
+	Plugins    *plugins.Manager    // nil: no plugins
 	Web        fs.FS               // static frontend
 
 	routes     *routeMux // set by Handler; for the API docs test
@@ -60,6 +62,7 @@ func (s *Server) Handler() http.Handler {
 	s.shareRoutes(mux)
 	s.accountRoutes(mux)
 	s.fileRoutes(mux)
+	s.pluginRoutes(mux)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not found")

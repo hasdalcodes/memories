@@ -32,7 +32,39 @@ const routes = {
   shared: renderShared,
   history: renderHistory,
   trash: renderTrash,
+  m: renderModule,
 };
+
+// Plugins with a page get a nav link (before Settings) and #/m/<name>.
+let modules = [];
+async function loadModules() {
+  for (const a of nav.querySelectorAll('a.module')) a.remove();
+  modules = [];
+  if (!user) return;
+  try { modules = await api('/modules'); } catch (e) { console.error(e); return; }
+  const settings = nav.querySelector('a[href^="#/settings"]');
+  for (const m of modules) {
+    if (!m.entry) continue;
+    nav.insertBefore(h('a', { href: `#/m/${m.name}`, class: 'module', 'data-module': m.name }, m.label || m.name), settings);
+  }
+}
+
+async function renderModule(el, ctx) {
+  const [name, ...parts] = ctx.parts;
+  const m = modules.find((x) => x.name === name && x.entry);
+  if (!m) {
+    el.append(h('h1', {}, 'Not available'), h('p', { class: 'muted' }, 'This plugin is not running. An admin can enable it in Settings.'));
+    return null;
+  }
+  try {
+    const mod = await import(m.entry);
+    return await mod.render(el, { ...ctx, parts, api: `/modules/${m.name}` });
+  } catch (e) {
+    console.error(e);
+    el.append(h('h1', {}, m.label || m.name), h('p', { class: 'error' }, `The plugin page failed to load: ${e.message}`));
+    return null;
+  }
+}
 
 // "#/albums/3?x=1" -> {name: "albums", parts: ["3"], params}
 function parseHash() {
@@ -62,6 +94,7 @@ const SHARED = ['gallery', 'map'];
 
 function linkNav(r) {
   for (const a of nav.querySelectorAll('a')) {
+    if (a.dataset.module) { a.classList.toggle('active', r.name === 'm' && r.parts[0] === a.dataset.module); continue; }
     const name = (a.dataset.route ??= a.getAttribute('href').replace(/^#\//, ''));
     a.classList.toggle('active', name === r.name);
     let href = `#/${name}`;
@@ -89,7 +122,7 @@ async function route() {
   window.scrollTo(0, 0);
   view.classList.toggle('wide', r?.name === 'map');
   if (!user) {
-    renderLogin(view, (u) => { setUser(u); navigate('#/gallery'); });
+    renderLogin(view, async (u) => { setUser(u); await loadModules(); navigate('#/gallery'); });
     return;
   }
   currentName = r.name;
@@ -132,6 +165,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 logoutBtn.addEventListener('click', async () => {
   await api('/auth/logout', { method: 'POST' });
   setUser(null);
+  loadModules();
   route();
 });
 window.addEventListener('hashchange', route);
@@ -141,4 +175,5 @@ try {
 } catch (e) {
   if (!(e instanceof ApiError && e.status === 401)) console.error(e);
 }
+await loadModules();
 route();

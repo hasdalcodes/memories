@@ -24,6 +24,9 @@ export async function renderSettings(el, { user }) {
     const box = h('section', { class: 'panel' }, h('h2', {}, 'Offline maps'));
     el.append(box);
     maps = mountMapsAdmin(box);
+    const plugBox = h('div');
+    el.append(h('section', { class: 'panel' }, h('h2', {}, 'Plugins'), plugBox));
+    drawPlugins(plugBox);
   }
   await Promise.all([drawRoots(), drawTags()]);
 
@@ -190,4 +193,30 @@ export async function renderSettings(el, { user }) {
   }
 
   return { destroy: () => maps?.destroy() };
+}
+
+const PLUGIN_STATE = { loaded: 'Running', disabled: 'Off', failed: 'Failed' };
+
+// Admin: the plugins found in plugins_dir, switched on or off for the next start.
+async function drawPlugins(box) {
+  let r;
+  try { r = await api('/admin/plugins'); } catch (e) { fill(box, h('p', { class: 'error' }, e.message)); return; }
+  const restart = r.plugins.some((p) => p.restart);
+  fill(box,
+    r.plugins.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'plugins' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Plugin'), h('th', {}, 'Version'), h('th', {}, 'Status'), h('th', {}, 'Enabled'))),
+      h('tbody', {}, r.plugins.map((p) => h('tr', {},
+        h('td', {}, h('strong', {}, p.label || p.name || p.file), p.label || p.name ? h('div', { class: 'muted small' }, p.file) : null),
+        h('td', {}, p.version || '—'),
+        h('td', {}, h('span', { class: p.state === 'failed' ? 'error' : '' }, PLUGIN_STATE[p.state] || p.state),
+          p.error ? h('div', { class: 'small error break' }, p.error) : null,
+          p.restart ? h('div', { class: 'small warn' }, p.enabled ? 'Starts after a restart' : 'Stops after a restart') : null),
+        h('td', {}, h('input', { type: 'checkbox', checked: p.enabled || undefined, 'aria-label': `Enable ${p.label || p.name || p.file}`,
+          onchange: async (e) => {
+            try { await api(`/admin/plugins/${encodeURIComponent(p.file)}`, { method: 'PUT', body: { enabled: e.target.checked } }); }
+            catch (err) { toast(err.message, true); }
+            drawPlugins(box);
+          } }))))))) : h('p', { class: 'muted' }, 'No plugins found.'),
+    restart ? h('p', { class: 'warn' }, 'Restart the server to apply the changes (plugins can’t be started or stopped while it runs).') : null,
+    h('p', { class: 'muted small' }, `Plugins are .so files in ${r.dir || 'the plugins folder'}, built with scripts/build.sh. Enabled plugins are available to every user.`));
 }
