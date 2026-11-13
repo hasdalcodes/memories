@@ -40,6 +40,7 @@ export function mountBrowser(el, opts) {
   const gridEl = h('div', { class: 'grid' });
   const bar = selectionBar(selection, {
     onChange: (cleared) => { if (cleared) grid?.refreshSelection(); bar.update(); },
+    onReload: () => reload(),
     extra: (opts.actions || []).map(([label, fn, cls]) => [label, (ids) => fn(ids, reload), cls]),
   });
   const filterBar = opts.filters ? buildFilters(opts.params, opts.onParams) : null;
@@ -69,7 +70,10 @@ export function mountBrowser(el, opts) {
       selection,
       onSelectionChange: () => bar.update(),
       onOpen: (i) => {
-        viewer = openViewer(items.map((x) => x[ID]), i, { onClose: (last) => { viewer = null; grid?.reveal(last); } });
+        viewer = openViewer(items.map((x) => x[ID]), i, {
+          onClose: (last) => { viewer = null; grid?.reveal(last); },
+          onChanged: () => reload(), // items were moved, deleted or added
+        });
       },
     });
   }

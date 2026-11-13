@@ -377,3 +377,17 @@ func (s *stepT) toast(text string, timeout time.Duration) {
 	s.Helper()
 	s.wait("toast "+text, fmt.Sprintf(`document.querySelector('#toast.show')?.textContent.includes(%q)`, text), timeout)
 }
+
+// shot saves a screenshot for a person to look at when MEMORIES_E2E_SHOTS
+// names a folder (it does nothing otherwise).
+func (s *stepT) shot(name string) {
+	dir := os.Getenv("MEMORIES_E2E_SHOTS")
+	if dir == "" {
+		return
+	}
+	var png []byte
+	if err := chromedp.Run(s.e.ctx, chromedp.CaptureScreenshot(&png)); err == nil {
+		os.MkdirAll(dir, 0o755)
+		os.WriteFile(filepath.Join(dir, safeName(name)+".png"), png, 0o644)
+	}
+}

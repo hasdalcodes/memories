@@ -235,7 +235,7 @@ func TestAlbumsAndTags(t *testing.T) {
 	}
 
 	// Tags.
-	if code := postJSON(t, fx.alice, fx.base+"/api/v1/media/tags", map[string]any{"media_ids": []int64{a, b}, "add": []string{"food", "friends"}}, nil); code != 204 {
+	if code := postJSON(t, fx.alice, fx.base+"/api/v1/media/tags", map[string]any{"media_ids": []int64{a, b}, "add": []string{"food", "friends"}}, nil); code != 200 {
 		t.Fatalf("tag: %d", code)
 	}
 	postJSON(t, fx.alice, fx.base+"/api/v1/media/tags", map[string]any{"media_ids": []int64{b}, "remove": []string{"friends"}}, nil)

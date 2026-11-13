@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -266,6 +267,13 @@ func (s *Server) mediaDetail(w http.ResponseWriter, r *http.Request) {
 		m.Camera = &cam
 	}
 	m.TakenAt = time.Unix(t, 0).UTC().Format(time.RFC3339)
+	var title, desc, metaErr sql.NullString
+	var dateEdited bool
+	var dirty int
+	var absPath string
+	s.DB.QueryRowContext(r.Context(), `SELECT m.title, m.description, m.date_edited, m.meta_dirty, m.meta_error, rt.path || '/' || m.rel_path
+		FROM media m JOIN library_roots rt ON rt.id = m.root_id WHERE m.id = ?`, id).Scan(&title, &desc, &dateEdited, &dirty, &metaErr, &absPath)
+	text := map[string]any{"title": title.String, "description": desc.String, "date_edited": dateEdited}
 	if itemOwner != owner {
 		// Shared with this user: no owner's tags, albums or folder layout.
 		m.Path = path.Base(m.Path)
@@ -275,6 +283,9 @@ func (s *Server) mediaDetail(w http.ResponseWriter, r *http.Request) {
 			"owned": false, "owner_email": ownerEmail,
 			"camera_location": false, "size": size,
 			"browser_viewable": m.Kind == "photo" && m.Mime != nil && browserImage(*m.Mime),
+		}
+		for k, v := range text {
+			resp[k] = v
 		}
 		if m.Kind == "video" {
 			if it, err := media.Lookup(r.Context(), s.DB, owner, id); err == nil {
@@ -320,6 +331,20 @@ func (s *Server) mediaDetail(w http.ResponseWriter, r *http.Request) {
 		"size":            size, "root_name": rootName, "folder": path.Dir(m.Path),
 		"browser_viewable": m.Kind == "photo" && m.Mime != nil && browserImage(*m.Mime),
 	}
+	for k, v := range text {
+		resp[k] = v
+	}
+	// Whether file changes are possible, and how the metadata write went.
+	ro := library.CanWrite(absPath)
+	if ro == "" {
+		if ro = library.CanWrite(filepath.Dir(absPath)); ro != "" {
+			ro = "folder: " + ro
+		}
+	}
+	resp["read_only"] = ro
+	resp["editable"] = m.Kind == "photo"
+	resp["meta_pending"] = dirty != 0 && !metaErr.Valid
+	resp["meta_error"] = metaErr.String
 	if m.Kind == "video" {
 		it, err := media.Lookup(r.Context(), s.DB, owner, id)
 		if err == nil {

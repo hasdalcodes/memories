@@ -1,6 +1,10 @@
 package e2e
 
 import (
+	"image"
+	"image/jpeg"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -10,6 +14,7 @@ import (
 	"github.com/chromedp/chromedp"
 	"github.com/chromedp/chromedp/kb"
 
+	"memories/internal/metawrite"
 	"memories/internal/testmedia"
 )
 
@@ -300,7 +305,153 @@ func TestFlow(t *testing.T) {
 			chromedp.SendKeys(`#password`, "a third long password"),
 			chromedp.Click(`button[data-action=login]`),
 			chromedp.WaitVisible(`#nav`))
+	}) && e.step("move, undo and rename files", func(s *stepT) {
+		s.run("log out", chromedp.Click(`#logout`), chromedp.WaitVisible(`#email`))
+		s.run("log in as admin",
+			chromedp.SendKeys(`#email`, "admin@example.com"),
+			chromedp.SendKeys(`#password`, "correct horse battery"),
+			chromedp.Click(`button[data-action=login]`),
+			chromedp.WaitVisible(`#nav`))
+		s.open("#/gallery?q=France/Lyon/")
+		s.wait("Lyon photos", `document.querySelector('.browser-status')?.textContent === '12 items'`, 20*time.Second)
+		s.eval(`[...document.querySelectorAll('.tile .check')].slice(0, 2).forEach(b => b.click())`, nil)
+		s.wait("two selected", `document.querySelector('.selection-bar strong')?.textContent === '2 selected'`, 5*time.Second)
+		s.click(".selection-bar button", "Move…")
+		s.wait("move preview", `document.querySelectorAll('dialog[open] .plan tbody tr').length === 2`, 10*time.Second)
+		s.run("type folder", chromedp.SendKeys(`dialog[open] input[aria-label=Folder]`, "2023/France/Lyon best"))
+		s.wait("preview follows", `[...document.querySelectorAll('dialog[open] .plan tbody td')].some(td => td.textContent.includes('Lyon best/IMG_'))
+		  && !document.querySelector('dialog[open] button.primary').disabled`, 10*time.Second)
+		s.shot("move-preview")
+		s.click("dialog[open] button.primary", "Move")
+		s.toast("Moved 2 items", 10*time.Second)
+		if n := len(globFiles(s, e.lib, "2023/France/Lyon best/*.jpg")); n != 2 {
+			s.Fatalf("%d files in the new folder", n)
+		}
+		s.click("#toast button", "Undo")
+		s.toast("Undone", 10*time.Second)
+		if n := len(globFiles(s, e.lib, "2023/France/Lyon best/*.jpg")); n != 0 {
+			s.Fatalf("undo left %d files in the new folder", n)
+		}
+		// Rename one photo with a pattern.
+		s.wait("grid back", `document.querySelector('.browser-status')?.textContent === '12 items'`, 20*time.Second)
+		s.eval(`document.querySelectorAll('.tile .check').forEach(b => b.closest('.tile').classList.contains('selected') && b.click())`, nil)
+		s.eval(`document.querySelector('.tile .check').click()`, nil)
+		s.wait("one selected", `document.querySelector('.selection-bar strong')?.textContent === '1 selected'`, 5*time.Second)
+		s.click(".selection-bar button", "Rename…")
+		s.wait("rename preview", `document.querySelector('dialog[open] .plan tbody input')`, 10*time.Second)
+		s.eval(`(() => { const p = document.querySelector('dialog[open] input[aria-label="Name pattern"]'); p.value = 'Lyon {date}'; p.dispatchEvent(new Event('input')) })()`, nil)
+		s.wait("new name previewed", `/^Lyon 2023-09-\d\d\.jpg$/.test(document.querySelector('dialog[open] .plan tbody input')?.value) && !document.querySelector('dialog[open] button.primary').disabled`, 10*time.Second)
+		s.click("dialog[open] button.primary", "Rename")
+		s.toast("Renamed 1 item", 10*time.Second)
+		if n := len(globFiles(s, e.lib, "2023/France/Lyon/Lyon 2023-09-*.jpg")); n != 1 {
+			s.Fatalf("renamed file not on disk (%d)", n)
+		}
+	}) && e.step("title written into the file", func(s *stepT) {
+		s.open("#/gallery?kind=photo&q=France/Lyon/")
+		s.wait("Lyon photos", `document.querySelector('.browser-status')?.textContent === '12 items'`, 20*time.Second)
+		s.run("open viewer", chromedp.Click(`.tile`, chromedp.NodeVisible), chromedp.WaitVisible(`.viewer`))
+		s.eval(`(() => { const i = document.querySelector('.viewer-info'); if (i.hidden) [...document.querySelectorAll('.viewer-bar button')].find(b => b.textContent === 'Info').click() })()`, nil)
+		s.wait("info", `document.querySelector('.viewer-info')?.innerText.includes('No title')`, 10*time.Second)
+		s.click(".viewer-info button", "Add a title")
+		s.wait("text tab", `document.querySelector('dialog[open] input[aria-label=Title]')`, 5*time.Second)
+		s.run("type title", chromedp.SendKeys(`dialog[open] input[aria-label=Title]`, "Fourvière at dusk"))
+		s.wait("title previewed", `document.querySelector('dialog[open] .plan')?.textContent.includes('Fourvière at dusk')
+		  && !document.querySelector('dialog[open] button.primary').disabled`, 10*time.Second)
+		s.click("dialog[open] button.primary", "Save")
+		s.toast("Info saved", 10*time.Second)
+		s.wait("title in info", `document.querySelector('.viewer-info .item-title')?.textContent === 'Fourvière at dusk'`, 10*time.Second)
+		s.wait("written to the file", `fetch('/api/v1/metadata/status').then(r => r.json()).then(j => j.pending === 0 && j.failed === 0)`, 20*time.Second)
+		path := s.str(`(async () => { const id = document.querySelector('.viewer-bar a[download]').href.match(/media\/(\d+)\//)[1];
+		  const d = await (await fetch('/api/v1/media/' + id)).json(); return d.item.path })()`)
+		p, found, err := metawrite.Read(filepath.Join(e.lib, filepath.FromSlash(path)), "image/jpeg")
+		if err != nil || !found || p.Title != "Fourvière at dusk" {
+			s.Fatalf("file XMP: found=%v err=%v %+v", found, err, p)
+		}
+	}) && e.step("edit a photo as a copy", func(s *stepT) {
+		s.wait("viewer open", `document.querySelector('.viewer')`, 5*time.Second)
+		before := s.str(`document.querySelector('.viewer-bar .muted').textContent`)
+		s.click(".viewer-bar button", "Edit")
+		s.wait("editor preview", `(() => { const i = document.querySelector('.editor-frame .editor-img'); return i && i.complete && i.naturalWidth > 0 })()`, 20*time.Second)
+		w0 := s.num(`document.querySelector('.editor-frame .editor-img').naturalWidth`)
+		h0 := s.num(`document.querySelector('.editor-frame .editor-img').naturalHeight`)
+		s.click(".editor-panel button", "Right")
+		s.click(".editor-panel .chip-btn", "Black & white")
+		s.wait("turned preview", `(() => { const i = document.querySelector('.editor-frame .editor-img');
+		  return i.complete && i.naturalWidth === `+strconv.Itoa(h0)+` && i.naturalHeight === `+strconv.Itoa(w0)+` && document.querySelector('.editor-busy').hidden })()`, 20*time.Second)
+		s.click(".editor-panel button", "Crop")
+		s.wait("crop frame", `!document.querySelector('.crop-box').hidden && document.querySelector('.crop-box').style.width`, 10*time.Second)
+		s.shot("editor-crop")
+		s.click(".editor-panel button", "Done cropping")
+		s.click(".editor .viewer-bar button", "Save copy")
+		s.wait("before/after", `document.querySelectorAll('dialog[open] .before-after img').length === 2`, 5*time.Second)
+		s.shot("editor-save")
+		s.click("dialog[open] button.primary", "Save copy")
+		s.toast("Saved an edited copy", 30*time.Second)
+		s.wait("viewer shows the copy", `document.querySelector('.viewer-bar .muted').textContent !== `+jsq(before), 10*time.Second)
+		copies := globFiles(s, e.lib, "2023/France/Lyon/*-edit.jpg")
+		if len(copies) != 1 {
+			s.Fatalf("%d edited copies on disk", len(copies))
+		}
+		img := decodeJPEG(s, copies[0])
+		if b := img.Bounds(); b.Dx() >= b.Dy() == (w0 >= h0) && w0 != h0 {
+			s.Fatalf("copy not turned: %v (preview was %dx%d)", b, w0, h0)
+		}
+	}) && e.step("delete, trash and restore", func(s *stepT) {
+		s.click(".viewer-bar button", "Delete")
+		s.wait("delete preview", `document.querySelectorAll('dialog[open] .plan tbody tr').length === 1 && !document.querySelector('dialog[open] button.danger').disabled`, 10*time.Second)
+		s.click("dialog[open] button.danger", "Move to trash")
+		s.toast("to the trash", 10*time.Second)
+		s.run("close viewer", chromedp.KeyEvent(kb.Escape))
+		s.wait("viewer closed", `!document.querySelector('.viewer')`, 5*time.Second)
+		if n := len(globFiles(s, e.lib, "2023/France/Lyon/*-edit.jpg")); n != 0 {
+			s.Fatal("deleted copy still in its folder")
+		}
+		s.click("#nav a", "Trash")
+		s.wait("trash list", `document.querySelectorAll('table.trash tbody tr').length === 1`, 10*time.Second)
+		s.wait("trash thumbnail", `(() => { const i = document.querySelector('.trash-thumb'); return i.complete && i.naturalWidth > 0 })()`, 10*time.Second)
+		s.shot("trash")
+		s.click("main button", "Restore all")
+		s.toast("Restored", 10*time.Second)
+		s.wait("trash empty", `document.querySelector('main').textContent.includes('The trash is empty')`, 10*time.Second)
+		if n := len(globFiles(s, e.lib, "2023/France/Lyon/*-edit.jpg")); n != 1 {
+			s.Fatal("restored copy not back in its folder")
+		}
+	}) && e.step("history undo", func(s *stepT) {
+		s.click("#nav a", "History")
+		s.wait("history entries", `document.querySelectorAll('.history-item').length >= 6`, 10*time.Second)
+		s.shot("history")
+		s.eval(`[...document.querySelectorAll('.history-item')].find(li => li.textContent.includes('title or description')).querySelector('button').click()`, nil)
+		s.toast("Undone", 10*time.Second)
+		s.wait("marked undone", `[...document.querySelectorAll('.history-item')].find(li => li.textContent.includes('title or description'))?.textContent.includes('Undone')`, 10*time.Second)
+		// Only the edited copy (which took the title over) still has it.
+		if got := s.str(`fetch('/api/v1/media?q=Fourvière').then(r => r.json()).then(j => j.items.map(i => i.path).join(','))`); !strings.HasSuffix(got, "-edit.jpg") || strings.Contains(got, ",") {
+			s.Fatalf("title after undo found on: %s", got)
+		}
 	})
+}
+
+// globFiles lists files under root matching a slash pattern.
+func globFiles(s *stepT, root, pattern string) []string {
+	s.Helper()
+	m, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(pattern)))
+	if err != nil {
+		s.Fatal(err)
+	}
+	return m
+}
+
+func decodeJPEG(s *stepT, path string) image.Image {
+	s.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		s.Fatal(err)
+	}
+	defer f.Close()
+	img, err := jpeg.Decode(f)
+	if err != nil {
+		s.Fatal(err)
+	}
+	return img
 }
 
 // jsq quotes s as a JS string literal.

@@ -28,6 +28,7 @@ type Root struct {
 	Name       string `json:"name"`
 	LastScanAt *int64 `json:"last_scan_at"`
 	Items      int    `json:"items"`
+	Writable   bool   `json:"writable"` // files can be moved, renamed, deleted and edited
 }
 
 type Roots struct {

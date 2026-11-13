@@ -6,6 +6,9 @@ import { renderAlbums } from './views/albums.js';
 import { renderSettings } from './views/settings.js';
 import { renderMap } from './views/map.js';
 import { renderShared } from './views/shared.js';
+import { renderHistory } from './views/history.js';
+import { renderTrash } from './views/trash.js';
+import { h, modal } from './dom.js';
 
 const view = document.getElementById('view');
 const nav = document.getElementById('nav');
@@ -27,6 +30,8 @@ const routes = {
   settings: renderSettings,
   map: renderMap,
   shared: renderShared,
+  history: renderHistory,
+  trash: renderTrash,
 };
 
 // "#/albums/3?x=1" -> {name: "albums", parts: ["3"], params}
@@ -47,6 +52,7 @@ function setUser(u) {
   }
   user = u;
   nav.hidden = logoutBtn.hidden = !u;
+  watchMeta();
   who.textContent = u ? u.email + (u.is_admin ? ' (admin)' : '') : '';
 }
 
@@ -90,6 +96,38 @@ async function route() {
   current = await routes[r.name](view, { ...r, user, navigate });
 }
 
+
+// Metadata changes are written into the files in the background: show how
+// many are waiting, and failures (with a retry).
+const metaBtn = document.getElementById('meta-status');
+let metaTimer = null;
+let metaFailures = [];
+async function watchMeta() {
+  clearTimeout(metaTimer);
+  if (!user) { metaBtn.hidden = true; return; }
+  let st = null;
+  if (document.visibilityState === 'visible') {
+    try { st = await api('/metadata/status'); } catch { /* signed out or offline */ }
+  }
+  if (st) {
+    metaFailures = st.failures;
+    metaBtn.hidden = !st.pending && !st.failed;
+    metaBtn.classList.toggle('warn', !st.pending && st.failed > 0);
+    metaBtn.textContent = st.pending
+      ? `Writing metadata to files… ${st.pending.toLocaleString()}`
+      : `${st.failed.toLocaleString()} metadata write${st.failed === 1 ? '' : 's'} failed`;
+  }
+  metaTimer = setTimeout(watchMeta, st?.pending ? 2000 : 10000);
+}
+metaBtn.addEventListener('click', async () => {
+  if (!metaFailures.length) return;
+  const retry = await modal('Metadata not written', h('div', { class: 'stack' },
+    h('p', {}, 'These changes are saved in the app, but writing them into the files failed:'),
+    h('ul', { class: 'later-list' }, metaFailures.map((f) => h('li', {}, h('strong', { class: 'break' }, f.path), h('div', { class: 'muted small' }, f.error))))),
+  [['Close', false], ['Try again', true, 'primary']]);
+  if (retry) { await api('/metadata/retry', { method: 'POST' }); watchMeta(); }
+});
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') watchMeta(); });
 
 logoutBtn.addEventListener('click', async () => {
   await api('/auth/logout', { method: 'POST' });

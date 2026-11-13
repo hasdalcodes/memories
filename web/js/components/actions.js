@@ -1,5 +1,6 @@
 import { api } from '../api.js';
 import { h, modal, toast } from '../dom.js';
+import { moveDialog, renameDialog, deleteDialog, metaDialog, undoToast } from './fileops.js';
 
 // addToAlbumDialog lets the user pick an existing album or create one, then
 // adds ids to it. Resolves true if something was added.
@@ -33,7 +34,7 @@ export async function addToAlbumDialog(ids) {
 }
 
 // tagDialog adds or removes comma-separated tags on ids.
-export async function tagDialog(ids) {
+export async function tagDialog(ids, onUndo) {
   const add = h('input', { placeholder: 'e.g. beach, family', list: 'tag-suggestions', 'aria-label': 'Tags to add' });
   const remove = h('input', { placeholder: 'Tags to remove', list: 'tag-suggestions', 'aria-label': 'Tags to remove' });
   const r = await modal(`Tag ${ids.length} item${ids.length === 1 ? '' : 's'}`,
@@ -41,8 +42,8 @@ export async function tagDialog(ids) {
     [['Cancel', null], ['Apply', () => ({ add: split(add.value), remove: split(remove.value) }), 'primary']]);
   if (!r || (!r.add.length && !r.remove.length)) return false;
   try {
-    await api('/media/tags', { method: 'POST', body: { media_ids: ids, ...r } });
-    toast('Tags updated');
+    const res = await api('/media/tags', { method: 'POST', body: { media_ids: ids, ...r } });
+    undoToast('Tags updated', res?.op, onUndo);
     refreshTagSuggestions();
     return true;
   } catch (e) {
@@ -64,12 +65,19 @@ export async function refreshTagSuggestions() {
 }
 
 // selectionBar shows actions for the current selection; extra = [[label, fn(ids)]].
-export function selectionBar(selection, { onChange, extra = [] } = {}) {
+// onReload runs after a change that moves, renames or removes items.
+export function selectionBar(selection, { onChange, onReload, extra = [] } = {}) {
   const count = h('strong');
+  const ids = () => [...selection];
+  const fileAction = (label, dialog, cls) => h('button', { type: 'button', class: cls, onclick: () => dialog(ids(), onReload) }, label);
   const bar = h('div', { class: 'selection-bar', hidden: true },
     count,
-    h('button', { type: 'button', onclick: async () => { if (await addToAlbumDialog([...selection])) onChange?.(); } }, 'Add to album'),
-    h('button', { type: 'button', onclick: async () => { if (await tagDialog([...selection])) onChange?.(); } }, 'Tag'),
+    h('button', { type: 'button', onclick: async () => { if (await addToAlbumDialog(ids())) onChange?.(); } }, 'Add to album'),
+    h('button', { type: 'button', onclick: async () => { if (await tagDialog(ids(), onReload)) onChange?.(); } }, 'Tag'),
+    fileAction('Edit info…', metaDialog),
+    fileAction('Move…', moveDialog),
+    fileAction('Rename…', renameDialog),
+    fileAction('Delete…', deleteDialog, 'danger'),
     extra.map(([label, fn, cls]) => h('button', { type: 'button', class: cls, onclick: () => fn([...selection]) }, label)),
     h('button', { type: 'button', class: 'link', onclick: () => { selection.clear(); onChange?.(true); } }, 'Clear'),
   );

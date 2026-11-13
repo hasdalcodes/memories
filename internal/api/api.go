@@ -28,8 +28,9 @@ type Server struct {
 	Jobs       *jobs.Manager
 	Thumbs     Thumbnailer
 	Transcoder *media.Transcoder
-	Tiles      TileService // offline map; nil disables the map endpoints
-	Web        fs.FS       // static frontend
+	Tiles      TileService         // offline map; nil disables the map endpoints
+	Meta       *library.MetaWriter // writes metadata into files; created by Handler when nil (then not running)
+	Web        fs.FS               // static frontend
 
 	routes     *routeMux // set by Handler; for the API docs test
 	renderOnce sync.Once
@@ -40,6 +41,9 @@ type Server struct {
 func (s *Server) Handler() http.Handler {
 	mux := &routeMux{ServeMux: http.NewServeMux()}
 	s.routes = mux
+	if s.Meta == nil {
+		s.Meta = library.NewMetaWriter(s.DB, s.Log)
+	}
 
 	mux.HandleFunc("POST /api/v1/auth/register", s.register)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
@@ -55,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 	s.locationRoutes(mux)
 	s.shareRoutes(mux)
 	s.accountRoutes(mux)
+	s.fileRoutes(mux)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not found")

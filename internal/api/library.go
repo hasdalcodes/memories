@@ -66,6 +66,9 @@ func (s *Server) listRoots(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
+	for i := range roots {
+		roots[i].Writable = library.CanWrite(roots[i].Path) == ""
+	}
 	writeJSON(w, http.StatusOK, roots)
 }
 

@@ -24,7 +24,7 @@ import (
 //	tag          tag name (repeatable; all must match)
 //	gps          yes | no
 //	uncertain    1 = only items with a guessed date
-//	q            free text over path, place, camera and tags
+//	q            free text over path, place, camera, title, description and tags
 //	shared_album, shared_trip  instead of the user's own media: the items of an
 //	             album / trip shared with them (nothing if they aren't a member)
 type filter struct {
@@ -141,9 +141,10 @@ func parseFilter(q url.Values, owner int64) (filter, error) {
 			like := "%" + escapeLike(word) + "%"
 			add(`(m.rel_path LIKE ? ESCAPE '\' OR m.city LIKE ? ESCAPE '\' OR m.district LIKE ? ESCAPE '\' OR m.country LIKE ? ESCAPE '\'
 				OR m.camera_make LIKE ? ESCAPE '\' OR m.camera_model LIKE ? ESCAPE '\'
+				OR m.title LIKE ? ESCAPE '\' OR m.description LIKE ? ESCAPE '\'
 				OR m.id IN (SELECT mt.media_id FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
 					WHERE t.owner_id = ? AND t.name LIKE ? ESCAPE '\'))`,
-				like, like, like, like, like, like, owner, like)
+				like, like, like, like, like, like, like, like, owner, like)
 		}
 	}
 	return f, nil

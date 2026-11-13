@@ -3,6 +3,7 @@ import { h, fill, thumbURL, fmtLocal, toast, confirmDialog, promptDialog } from 
 import { buildFilters, toServerQuery } from '../components/browser.js';
 import { openViewer } from '../components/viewer.js';
 import { shareDialog } from '../components/share.js';
+import { undoOp } from '../components/fileops.js';
 import { createTimeline, rangeOf, withRange, withoutRange } from '../components/timeline.js';
 
 // #/map?filters&from&to&trip=ID — photos on an offline map: a heat map when
@@ -474,13 +475,11 @@ export async function renderMap(el, ctx) {
   async function movePin(p, from, marker) {
     const to = marker.getLngLat();
     if (p.src === SRC_CAMERA && !await confirmDialog('Move this photo?',
-      'Its location came from the camera. The new spot is saved in your library only (the file is not changed), and the camera location can be restored from the photo\'s info.', 'Move')) {
+      'Its location came from the camera. The new spot is also written into the file; the camera location can be restored from the photo\'s info.', 'Move')) {
       marker.setLngLat(from);
       return;
     }
-    await placeIDs([p.id], to.lat, to.lng, { undo: () => p.src === SRC_CAMERA
-      ? api('/media/location/restore', { method: 'POST', body: { ids: [p.id] } })
-      : api('/media/location', { method: 'POST', body: { ids: [p.id], lat: from[1], lon: from[0] } }), label: 'Photo moved' });
+    await placeIDs([p.id], to.lat, to.lng, { label: 'Photo moved' });
   }
 
   function clearMarkers() {
@@ -505,7 +504,7 @@ export async function renderMap(el, ctx) {
     // Within the selected trip when the photo belongs to it, else everything on the map.
     const inTrip = selected ? points.filter((_, i) => tripOf[i] === selected).map((p) => p[ID]) : [];
     const ids = inTrip.includes(id) ? inTrip : points.map((p) => p[ID]);
-    openViewer(ids, Math.max(0, ids.indexOf(id)), { onClose: (last) => { playback.jumpToId(ids[last]); } });
+    openViewer(ids, Math.max(0, ids.indexOf(id)), { onClose: (last) => { playback.jumpToId(ids[last]); }, onChanged: reloadAll });
   }
 
   // ---- trips panel ----
@@ -711,8 +710,7 @@ export async function renderMap(el, ctx) {
     if (!ids.length) return;
     try {
       const r = await api('/media/location/accept', { method: 'POST', body: { ids } });
-      toast(`${r.changed} location${r.changed === 1 ? '' : 's'} accepted`, false,
-        { label: 'Undo', fn: () => undoWith(() => api('/media/location/restore', { method: 'POST', body: { ids } })) });
+      toast(`${r.changed} location${r.changed === 1 ? '' : 's'} accepted`, false, { label: 'Undo', fn: () => undoWith(r.op) });
     } catch (e) { toast(e.message, true); return; }
     for (const id of ids) unlocSel.delete(id);
     reloadAll();
@@ -722,15 +720,15 @@ export async function renderMap(el, ctx) {
   async function placeIDs(ids, lat, lon, opts = {}) {
     try {
       const r = await api('/media/location', { method: 'POST', body: { ids, lat, lon } });
-      const undo = opts.undo || (() => api('/media/location/restore', { method: 'POST', body: { ids } }));
-      toast(opts.label || `${r.changed} photo${r.changed === 1 ? '' : 's'} placed`, false, { label: 'Undo', fn: () => undoWith(undo) });
+      toast(opts.label || `${r.changed} photo${r.changed === 1 ? '' : 's'} placed`, false, { label: 'Undo', fn: () => undoWith(r.op) });
     } catch (e) { toast(e.message, true); return; }
     for (const id of ids) unlocSel.delete(id);
     reloadAll();
   }
 
-  async function undoWith(fn) {
-    try { await fn(); toast('Undone'); } catch (e) { toast(e.message, true); }
+  // undoWith reverts a location change through the history.
+  async function undoWith(op) {
+    if (await undoOp(op)) toast('Undone');
     reloadAll();
   }
 
@@ -917,7 +915,7 @@ export async function renderMap(el, ctx) {
     function openSequenceViewer() {
       pause();
       const ids = seq.map((i) => points[i][ID]);
-      openViewer(ids, pos, { onClose: (last) => goTo(last, true) });
+      openViewer(ids, pos, { onClose: (last) => goTo(last, true), onChanged: reloadAll });
     }
 
     async function splitHere(tid, id) {

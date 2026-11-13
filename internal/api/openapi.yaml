@@ -32,6 +32,8 @@ tags:
   - name: albums and tags
   - name: map
   - name: sharing
+  - name: files
+    description: Move, rename, delete (trash), edited copies, dates and texts, history and undo
   - name: offline maps (admin)
 
 paths:
@@ -484,7 +486,9 @@ paths:
                 add: { type: array, items: { type: string } }
                 remove: { type: array, items: { type: string } }
       responses:
-        "204": { description: Done }
+        "200":
+          description: The history entry (0 when nothing changed)
+          content: { application/json: { schema: { type: object, properties: { op: { type: integer } } } } }
         "400": { $ref: "#/components/responses/Error" }
 
   # ---- map ----
@@ -816,6 +820,218 @@ paths:
       responses:
         "201": { description: Queued, content: { application/json: { schema: { $ref: "#/components/schemas/Region" } } } }
 
+  # ---- files: move, rename, delete, edits, metadata, trash, history ----
+  /files/move/preview:
+    post:
+      tags: [files]
+      summary: Preview a move (changes nothing). Taken names get a number added (renamed = true)
+      requestBody: { $ref: "#/components/requestBodies/Move" }
+      responses:
+        "200": { $ref: "#/components/responses/Plan" }
+        "400": { $ref: "#/components/responses/Error" }
+  /files/move:
+    post:
+      tags: [files]
+      summary: Move items into a folder of one of your library folders (sidecars go along)
+      requestBody: { $ref: "#/components/requestBodies/Move" }
+      responses:
+        "200": { $ref: "#/components/responses/Plan" }
+        "400": { $ref: "#/components/responses/Error" }
+  /files/rename/preview:
+    post:
+      tags: [files]
+      summary: Preview a rename (changes nothing)
+      requestBody: { $ref: "#/components/requestBodies/Rename" }
+      responses:
+        "200": { $ref: "#/components/responses/Plan" }
+        "400": { $ref: "#/components/responses/Error" }
+  /files/rename:
+    post:
+      tags: [files]
+      summary: Rename items with a pattern or with names chosen in the preview
+      requestBody: { $ref: "#/components/requestBodies/Rename" }
+      responses:
+        "200": { $ref: "#/components/responses/Plan" }
+        "400": { $ref: "#/components/responses/Error" }
+  /files/delete/preview:
+    post:
+      tags: [files]
+      summary: Preview moving items to the trash (changes nothing)
+      requestBody: { $ref: "#/components/requestBodies/IDs" }
+      responses:
+        "200": { $ref: "#/components/responses/Plan" }
+  /files/delete:
+    post:
+      tags: [files]
+      summary: Move items to the trash of their library folder
+      requestBody: { $ref: "#/components/requestBodies/IDs" }
+      responses:
+        "200": { $ref: "#/components/responses/Plan" }
+        "400": { $ref: "#/components/responses/Error" }
+  /roots/{id}/folders:
+    get:
+      tags: [files]
+      summary: Folders of one of your library folders (move targets; hidden ones skipped, at most 5000)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "200":
+          description: Folder paths
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  folders: { type: array, items: { type: string } }
+                  writable: { type: boolean }
+        "404": { $ref: "#/components/responses/Error" }
+  /media/metadata/preview:
+    post:
+      tags: [files]
+      summary: Preview a date or title/description change (old → new per item)
+      requestBody: { $ref: "#/components/requestBodies/Meta" }
+      responses:
+        "200": { $ref: "#/components/responses/MetaPlan" }
+        "400": { $ref: "#/components/responses/Error" }
+  /media/metadata:
+    post:
+      tags: [files]
+      summary: Change dates (set or shift) or titles/descriptions; written into the files in the background
+      requestBody: { $ref: "#/components/requestBodies/Meta" }
+      responses:
+        "200": { $ref: "#/components/responses/MetaPlan" }
+        "400": { $ref: "#/components/responses/Error" }
+  /media/{id}/edit/preview:
+    get:
+      tags: [files]
+      summary: JPEG preview of an edit (the edit's fields as query parameters)
+      parameters:
+        - $ref: "#/components/parameters/id"
+        - { name: rotate, in: query, schema: { type: integer, enum: [0, 90, 180, 270] } }
+        - { name: flip_h, in: query, schema: { type: string, enum: ["0", "1"] } }
+        - { name: flip_v, in: query, schema: { type: string, enum: ["0", "1"] } }
+        - { name: straighten, in: query, schema: { type: number } }
+        - { name: crop, in: query, schema: { type: string }, description: "x,y,w,h as fractions of the turned image" }
+        - { name: exposure, in: query, schema: { type: number } }
+        - { name: contrast, in: query, schema: { type: number } }
+        - { name: saturation, in: query, schema: { type: number } }
+        - { name: warmth, in: query, schema: { type: number } }
+        - { name: preset, in: query, schema: { type: string, enum: [bw, sepia, vivid, faded] } }
+        - { name: size, in: query, schema: { type: integer, maximum: 2048 }, description: Longest edge (default 1024) }
+      responses:
+        "200": { description: The preview, content: { image/jpeg: {} } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /media/{id}/edit:
+    post:
+      tags: [files]
+      summary: Save an edited copy next to the photo ("name-edit.ext"); it inherits date, location, title, tags and albums
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/EditParams" } } }
+      responses:
+        "200":
+          description: The history entry and the new item
+          content: { application/json: { schema: { type: object, properties: { op: { type: integer }, media_id: { type: integer } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /history:
+    get:
+      tags: [files]
+      summary: Your changes, newest first (50 per page)
+      parameters:
+        - { name: before, in: query, schema: { type: integer }, description: Page by operation id }
+      responses:
+        "200":
+          description: Operations
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Operation" } } } }
+  /history/{id}/later:
+    get:
+      tags: [files]
+      summary: Not-undone later changes that touch the same items (they must be undone first)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "200":
+          description: Operations, newest first
+          content: { application/json: { schema: { type: array, items: { $ref: "#/components/schemas/Operation" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /history/{id}/undo:
+    post:
+      tags: [files]
+      summary: Undo a change. 409 lists later changes unless with_later is true (then they are undone first, newest first)
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { with_later: { type: boolean } } } } }
+      responses:
+        "200":
+          description: What was undone
+          content: { application/json: { schema: { $ref: "#/components/schemas/UndoResult" } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: Already undone, no longer possible, or later changes first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+                  later: { type: array, items: { $ref: "#/components/schemas/Operation" } }
+  /trash:
+    get:
+      tags: [files]
+      summary: Your trash, most recently deleted first
+      responses:
+        "200":
+          description: Trashed items and their total size
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/TrashItem" } }
+                  bytes: { type: integer }
+  /trash/restore:
+    post:
+      tags: [files]
+      summary: Put items back where they were (no body or no ids = everything)
+      requestBody: { $ref: "#/components/requestBodies/OptionalIDs" }
+      responses:
+        "200":
+          description: The history entry and items that could not be restored
+          content: { application/json: { schema: { type: object, properties: { op: { type: integer }, problems: { type: array, items: { type: string } } } } } }
+  /trash/empty:
+    post:
+      tags: [files]
+      summary: Delete trashed files for good (no body or no ids = everything); changes that needed them can no longer be undone
+      requestBody: { $ref: "#/components/requestBodies/OptionalIDs" }
+      responses:
+        "200":
+          description: How many files and bytes were deleted
+          content: { application/json: { schema: { type: object, properties: { deleted: { type: integer }, bytes: { type: integer } } } } }
+  /metadata/status:
+    get:
+      tags: [files]
+      summary: Metadata writes waiting and failed (with the failures)
+      responses:
+        "200":
+          description: Status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pending: { type: integer }
+                  failed: { type: integer }
+                  failures: { type: array, items: { $ref: "#/components/schemas/MetaFailure" } }
+  /metadata/retry:
+    post:
+      tags: [files]
+      summary: Queue failed metadata writes again
+      responses:
+        "200":
+          description: How many were queued
+          content: { application/json: { schema: { type: object, properties: { queued: { type: integer } } } } }
+
+
 components:
   securitySchemes:
     session: { type: apiKey, in: cookie, name: memories_session }
@@ -827,7 +1043,7 @@ components:
     kind: { name: kind, in: path, required: true, schema: { type: string, enum: [album, trip] } }
     from: { name: from, in: query, schema: { type: string }, description: "YYYY-MM-DD (local day where taken) or RFC3339 instant" }
     to: { name: to, in: query, schema: { type: string }, description: Inclusive; same formats as from }
-    q: { name: q, in: query, schema: { type: string }, description: Words matched against path, places, camera and tags }
+    q: { name: q, in: query, schema: { type: string }, description: Words matched against path, places, camera, title, description and tags }
     kind_filter: { name: kind, in: query, schema: { type: string, enum: [photo, video] } }
     root: { name: root, in: query, schema: { type: integer } }
     folder: { name: folder, in: query, schema: { type: string }, description: Folder inside root (needs root) }
@@ -843,6 +1059,34 @@ components:
     shared_trip: { name: shared_trip, in: query, schema: { type: integer }, description: Items of a trip shared with you instead of your own }
 
   requestBodies:
+    Move:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ids, root_id]
+            properties:
+              ids: { type: array, items: { type: integer } }
+              root_id: { type: integer }
+              folder: { type: string, description: Folder inside the root, created if needed ("" = top) }
+              names: { type: object, additionalProperties: { type: string }, description: "Item id → file name (same extension)" }
+    Rename:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ids]
+            properties:
+              ids: { type: array, items: { type: integer } }
+              pattern: { type: string, description: "Tokens: {name}, {date} 2024-05-03, {time} 14-05-09, {n} 001; the extension is kept" }
+              names: { type: object, additionalProperties: { type: string }, description: "Item id → file name (same extension)" }
+    Meta:
+      required: true
+      content: { application/json: { schema: { $ref: "#/components/schemas/MetaRequest" } } }
+    OptionalIDs:
+      content: { application/json: { schema: { type: object, properties: { ids: { type: array, items: { type: integer } } } } } }
     Credentials:
       required: true
       content:
@@ -876,17 +1120,108 @@ components:
               max_zoom: { type: integer }
 
   responses:
+    Plan:
+      description: Per item what happens (problem = skipped); op is set when something changed
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              op: { type: integer }
+              ready: { type: integer }
+              items: { type: array, items: { $ref: "#/components/schemas/Planned" } }
+    MetaPlan:
+      description: Old and new value per item; op is set when something changed
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              op: { type: integer }
+              items: { type: array, items: { $ref: "#/components/schemas/MetaPlanned" } }
     Error:
       description: Error
       content: { application/json: { schema: { type: object, properties: { error: { type: string } } } } }
     Changed:
       description: How many items changed
-      content: { application/json: { schema: { type: object, properties: { changed: { type: integer } } } } }
+      content: { application/json: { schema: { type: object, properties: { changed: { type: integer }, op: { type: integer, description: History entry (undo) } } } } }
     NewID:
       description: The resulting trip
       content: { application/json: { schema: { type: object, properties: { id: { type: integer } } } } }
 
   schemas:
+    Planned:
+      type: object
+      properties:
+        id: { type: integer }
+        from: { type: string }
+        to: { type: string }
+        name: { type: string }
+        renamed: { type: boolean, description: The name was taken, so a number was added }
+        problem: { type: string, description: Why this item is skipped }
+    MetaRequest:
+      type: object
+      required: [ids]
+      description: Either a date change (set_date or shift_seconds, optionally tz) or a text change (title and/or description)
+      properties:
+        ids: { type: array, items: { type: integer } }
+        set_date: { type: string, description: "Wall clock where taken: 2024-05-03T14:05:09" }
+        tz: { type: string, description: "IANA zone or offset like +02:00 (default: the item's own)" }
+        shift_seconds: { type: integer }
+        title: { type: string, description: '"" clears it' }
+        description: { type: string, description: '"" clears it' }
+    MetaPlanned:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        old: { type: string }
+        new: { type: string }
+        note: { type: string, description: E.g. read-only, so changed in the app only }
+    EditParams:
+      type: object
+      properties:
+        rotate: { type: integer, enum: [0, 90, 180, 270], description: Clockwise }
+        flip_h: { type: boolean }
+        flip_v: { type: boolean }
+        straighten: { type: number, minimum: -45, maximum: 45 }
+        crop: { type: object, properties: { x: { type: number }, y: { type: number }, w: { type: number }, h: { type: number } }, description: "Fractions of the turned, straightened image" }
+        exposure: { type: number, minimum: -2, maximum: 2, description: EV }
+        contrast: { type: number, minimum: -1, maximum: 1 }
+        saturation: { type: number, minimum: -1, maximum: 1 }
+        warmth: { type: number, minimum: -1, maximum: 1 }
+        preset: { type: string, enum: ["", bw, sepia, vivid, faded] }
+    Operation:
+      type: object
+      properties:
+        id: { type: integer }
+        kind: { type: string, enum: [move, rename, delete, restore, edit, date, location, text, tags] }
+        summary: { type: string }
+        created_at: { type: integer }
+        undone_at: { type: [integer, "null"] }
+        lost: { type: string, description: Why it can no longer be undone }
+        items: { type: integer }
+        undoable: { type: boolean }
+    UndoResult:
+      type: object
+      properties:
+        undone: { type: array, items: { type: integer }, description: Operation ids in the order undone }
+        problems: { type: array, items: { type: string } }
+    TrashItem:
+      type: object
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        from: { type: string }
+        kind: { type: string }
+        size: { type: integer }
+        trashed_at: { type: integer }
+    MetaFailure:
+      type: object
+      properties:
+        id: { type: integer }
+        path: { type: string }
+        error: { type: string }
     BBox:
       type: array
       items: { type: number }
@@ -924,6 +1259,7 @@ components:
         name: { type: string }
         last_scan_at: { type: [integer, "null"] }
         items: { type: integer }
+        writable: { type: boolean, description: Files can be moved, renamed, deleted and edited }
     Job:
       type: object
       properties:
@@ -970,6 +1306,13 @@ components:
         folder: { type: string }
         browser_viewable: { type: boolean }
         playback: { type: string, enum: [direct, try, transcode] }
+        title: { type: string }
+        description: { type: string }
+        date_edited: { type: boolean, description: The date was set by hand }
+        read_only: { type: string, description: Why the file can't be changed ("" = it can) }
+        editable: { type: boolean }
+        meta_pending: { type: boolean, description: A metadata change is waiting to be written into the file }
+        meta_error: { type: string, description: Last metadata write problem or warning }
     Album:
       type: object
       properties:

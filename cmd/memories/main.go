@@ -73,6 +73,7 @@ func main() {
 		Scanner:    scanner,
 		Thumbs:     &thumbs.Service{Dir: filepath.Join(cfg.CacheDir, "thumbs"), Log: log},
 		Transcoder: &media.Transcoder{Dir: filepath.Join(cfg.CacheDir, "transcode")},
+		Meta:       library.NewMetaWriter(database, log),
 	}
 	tileSvc := &tiles.Service{DB: database, Dir: cfg.Tiles.Dir, Log: log, Cfg: cfg.Tiles}
 	srv.Tiles = tileSvc
@@ -80,6 +81,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go srv.Meta.Run(ctx) // writes metadata changes into the files
 	go loadPlaces(ctx, log, cfg.GeoNamesFile, scanner, database, trips.Params{TimeGap: cfg.TripTimeGap, DistKm: cfg.TripDistKm})
 	if err := tileSvc.Start(ctx); err != nil {
 		log.Error("offline maps disabled", "err", err)

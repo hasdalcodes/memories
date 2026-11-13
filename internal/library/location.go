@@ -37,6 +37,10 @@ type Locator struct {
 	Geocoder func() *geo.Geocoder // may return nil (place names not loaded yet)
 	Window   time.Duration        // suggestions only from photos this close in time
 	Trips    trips.Params
+	Writer   *MetaWriter // kicked after a change (may be nil)
+
+	// Op is the history entry of the last change made through this Locator.
+	Op int64
 }
 
 // ownedIDs keeps the ids that belong to owner (and are not missing).
@@ -106,7 +110,7 @@ func (l *Locator) Place(ctx context.Context, owner int64, ids []int64, lat, lon 
 	if !validLatLon(lat, lon) {
 		return 0, ErrBadLocation
 	}
-	return l.apply(ctx, owner, ids, func(ctx context.Context, tx *sql.Tx, id int64) (bool, error) {
+	return l.apply(ctx, owner, ids, func(n int) string { return "Placed " + plural(n, "item", "items") + " on the map" }, func(ctx context.Context, tx *sql.Tx, id int64) (bool, error) {
 		return true, l.setLoc(ctx, tx, id, &lat, &lon, "manual")
 	})
 }
@@ -114,7 +118,7 @@ func (l *Locator) Place(ctx context.Context, owner int64, ids []int64, lat, lon 
 // Restore puts back the camera's own GPS, or clears the location of items
 // that never had one.
 func (l *Locator) Restore(ctx context.Context, owner int64, ids []int64) (int, error) {
-	return l.apply(ctx, owner, ids, func(ctx context.Context, tx *sql.Tx, id int64) (bool, error) {
+	return l.apply(ctx, owner, ids, func(n int) string { return "Restored the location of " + plural(n, "item", "items") }, func(ctx context.Context, tx *sql.Tx, id int64) (bool, error) {
 		var elat, elon sql.NullFloat64
 		if err := tx.QueryRowContext(ctx, `SELECT exif_lat, exif_lon FROM media WHERE id=?`, id).Scan(&elat, &elon); err != nil {
 			return false, err
@@ -136,7 +140,7 @@ func (l *Locator) Accept(ctx context.Context, owner int64, ids []int64) (int, er
 	if err != nil {
 		return 0, err
 	}
-	return l.apply(ctx, owner, own, func(ctx context.Context, tx *sql.Tx, id int64) (bool, error) {
+	return l.apply(ctx, owner, own, func(n int) string { return "Accepted suggested locations for " + plural(n, "item", "items") }, func(ctx context.Context, tx *sql.Tx, id int64) (bool, error) {
 		g, ok := guesses[id]
 		if !ok {
 			return false, nil
@@ -147,7 +151,8 @@ func (l *Locator) Accept(ctx context.Context, owner int64, ids []int64) (int, er
 
 // apply runs fn for each of owner's items in one transaction, then refreshes
 // trips (distance splits depend on locations).
-func (l *Locator) apply(ctx context.Context, owner int64, ids []int64, fn func(context.Context, *sql.Tx, int64) (bool, error)) (int, error) {
+// Each change is recorded in the history and queued for writing into the files.
+func (l *Locator) apply(ctx context.Context, owner int64, ids []int64, summary func(int) string, fn func(context.Context, *sql.Tx, int64) (bool, error)) (int, error) {
 	if len(ids) == 0 || len(ids) > 10000 {
 		return 0, fmt.Errorf("%w: 1-10000 items", ErrBadLocation)
 	}
@@ -160,19 +165,45 @@ func (l *Locator) apply(ctx context.Context, owner int64, ids []int64, fn func(c
 		return 0, err
 	}
 	defer tx.Rollback()
+	op, err := newOp(ctx, tx, owner, OpLocation, "")
+	if err != nil {
+		return 0, err
+	}
 	n := 0
 	for _, id := range own {
+		before, err := readState(ctx, tx, id, DirtyLocation)
+		if err != nil {
+			return 0, err
+		}
 		ok, err := fn(ctx, tx, id)
 		if err != nil {
 			return 0, err
 		}
-		if ok {
-			n++
+		if !ok {
+			continue
 		}
+		n++
+		after, err := readState(ctx, tx, id, DirtyLocation)
+		if err != nil {
+			return 0, err
+		}
+		if err := op.add(ctx, id, before, after); err != nil {
+			return 0, err
+		}
+		if err := markDirty(ctx, tx, id, DirtyLocation); err != nil {
+			return 0, err
+		}
+	}
+	if l.Op, err = op.finish(ctx); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE operations SET summary=? WHERE id=?`, summary(n), l.Op); err != nil {
+		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	l.Writer.Kick()
 	if n > 0 {
 		if _, err := RecomputeTrips(ctx, l.DB, owner, l.Trips); err != nil {
 			return n, err

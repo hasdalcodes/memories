@@ -20,7 +20,7 @@ func (s *Server) locationRoutes(mux *routeMux) {
 }
 
 func (s *Server) locator() *library.Locator {
-	l := &library.Locator{DB: s.DB, Window: s.Cfg.LocationGuessWindow, Trips: s.tripParams()}
+	l := &library.Locator{DB: s.DB, Window: s.Cfg.LocationGuessWindow, Trips: s.tripParams(), Writer: s.Meta}
 	if s.Scanner != nil {
 		l.Geocoder = s.Scanner.Geocoder
 	}
@@ -83,7 +83,7 @@ type locationBody struct {
 	Lon *float64 `json:"lon,omitempty"`
 }
 
-func (s *Server) locationResult(w http.ResponseWriter, n int, err error) {
+func (s *Server) locationResult(w http.ResponseWriter, l *library.Locator, n int, err error) {
 	if errors.Is(err, library.ErrBadLocation) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -92,7 +92,7 @@ func (s *Server) locationResult(w http.ResponseWriter, n int, err error) {
 		s.internal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"changed": n})
+	writeJSON(w, http.StatusOK, map[string]int64{"changed": int64(n), "op": l.Op})
 }
 
 func (s *Server) placeMedia(w http.ResponseWriter, r *http.Request) {
@@ -104,8 +104,9 @@ func (s *Server) placeMedia(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "lat and lon are required")
 		return
 	}
-	n, err := s.locator().Place(r.Context(), uid(r), b.IDs, *b.Lat, *b.Lon)
-	s.locationResult(w, n, err)
+	l := s.locator()
+	n, err := l.Place(r.Context(), uid(r), b.IDs, *b.Lat, *b.Lon)
+	s.locationResult(w, l, n, err)
 }
 
 func (s *Server) acceptLocations(w http.ResponseWriter, r *http.Request) {
@@ -113,8 +114,9 @@ func (s *Server) acceptLocations(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	n, err := s.locator().Accept(r.Context(), uid(r), b.IDs)
-	s.locationResult(w, n, err)
+	l := s.locator()
+	n, err := l.Accept(r.Context(), uid(r), b.IDs)
+	s.locationResult(w, l, n, err)
 }
 
 func (s *Server) restoreLocations(w http.ResponseWriter, r *http.Request) {
@@ -122,8 +124,9 @@ func (s *Server) restoreLocations(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	n, err := s.locator().Restore(r.Context(), uid(r), b.IDs)
-	s.locationResult(w, n, err)
+	l := s.locator()
+	n, err := l.Restore(r.Context(), uid(r), b.IDs)
+	s.locationResult(w, l, n, err)
 }
 
 func (s *Server) searchPlaces(w http.ResponseWriter, r *http.Request) {

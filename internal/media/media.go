@@ -36,6 +36,7 @@ type Item struct {
 
 // Lookup returns item id if viewer may see it (their own, or shared with
 // them) and it isn't flagged missing. Item.OwnerID tells which.
+// The owner also reaches items in their trash (for the trash page).
 func Lookup(ctx context.Context, db *sql.DB, viewer, id int64) (Item, error) {
 	var it Item
 	var root, rel string
@@ -45,7 +46,8 @@ func Lookup(ctx context.Context, db *sql.DB, viewer, id int64) (Item, error) {
 	err := db.QueryRowContext(ctx, `SELECT m.id, r.owner_id, r.path, m.rel_path, m.kind, m.mime, m.mtime,
 		m.duration, m.width, m.video_codec, m.audio_codec
 		FROM media m JOIN library_roots r ON r.id = m.root_id
-		WHERE m.id=? AND m.missing=0 AND `+library.VisibleTo, append([]any{id}, library.VisibleArgs(viewer)...)...).
+		WHERE m.id=? AND (m.missing=0 OR (m.trashed_at IS NOT NULL AND r.owner_id=?)) AND `+library.VisibleTo,
+		append([]any{id, viewer}, library.VisibleArgs(viewer)...)...).
 		Scan(&it.ID, &it.OwnerID, &root, &rel, &it.Kind, &mime, &it.Mtime, &dur, &w, &vc, &ac)
 	if errors.Is(err, sql.ErrNoRows) {
 		return it, ErrNotFound

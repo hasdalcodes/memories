@@ -1,14 +1,19 @@
 import { api } from '../api.js';
 import { h, fill, thumbURL, fmtLocal, fmtBytes, toast } from '../dom.js';
 import { addToAlbumDialog } from './actions.js';
+import { metaDialog, moveDialog, renameDialog, deleteDialog } from './fileops.js';
+import { openEditor } from './editor.js';
 
 const SOURCES = { exif: 'from camera metadata', filename: 'guessed from the file name', mtime: 'guessed from the file date' };
 const GPS_SOURCES = { exif: 'from camera GPS', interpolated: 'estimated from nearby photos', manual: 'placed by hand' };
 
 // openViewer shows ids[index] full-screen with prev/next navigation.
 // onClose(index) receives the index the user ended on.
-export function openViewer(ids, index, { onClose } = {}) {
+export function openViewer(ids, index, { onClose, onChanged } = {}) {
+  ids = [...ids];
   let i = index;
+  let changed = false; // files moved, deleted or added: the grid reloads on close
+  let current = null; // detail of the shown item
   let infoOpen = localStorage.getItem('viewer.info') === '1';
   let token = 0; // discards responses for items the user already navigated past
 
@@ -17,13 +22,15 @@ export function openViewer(ids, index, { onClose } = {}) {
   info.addEventListener('refresh', (e) => renderInfo(e.detail)); // after a location change
   const counter = h('span', { class: 'muted' });
   const download = h('a', { class: 'button-link', title: 'Download the original file', download: '' }, 'Download');
+  const editBtn = h('button', { type: 'button', hidden: true, onclick: () => current && openEditor(current, { onSaved: added }) }, 'Edit');
+  const deleteBtn = h('button', { type: 'button', hidden: true, onclick: () => current && deleteDialog([current.item.id], removed) }, 'Delete');
   const prev = h('button', { type: 'button', class: 'nav prev', 'aria-label': 'Previous', onclick: () => go(-1) }, '‹');
   const next = h('button', { type: 'button', class: 'nav next', 'aria-label': 'Next', onclick: () => go(1) }, '›');
   const root = h('div', { class: 'viewer', role: 'dialog', 'aria-modal': 'true', tabindex: '-1' },
     h('div', { class: 'viewer-bar' },
       counter,
       h('span', { class: 'spacer' }),
-      download,
+      editBtn, deleteBtn, download,
       h('button', { type: 'button', onclick: toggleInfo, title: 'Info (i)' }, 'Info'),
       h('button', { type: 'button', onclick: close, title: 'Close (Esc)' }, 'Close'),
     ),
@@ -51,6 +58,37 @@ export function openViewer(ids, index, { onClose } = {}) {
     root.remove();
     document.body.classList.remove('no-scroll');
     if (silent !== true) onClose?.(i);
+    if (changed) onChanged?.();
+  }
+
+  // After a delete: drop the item and show its neighbour.
+  function removed() {
+    changed = true;
+    const gone = current?.item.id;
+    const at = ids.indexOf(gone);
+    if (at < 0) return show();
+    ids.splice(at, 1);
+    if (!ids.length) return close();
+    i = Math.min(at, ids.length - 1);
+    show();
+  }
+
+  // After an edited copy was saved: show it next to the original.
+  function added(newId) {
+    changed = true;
+    if (newId == null) { // the copy was undone
+      show();
+      return;
+    }
+    ids.splice(i + 1, 0, newId);
+    i++;
+    show();
+  }
+
+  async function refreshInfo() {
+    changed = true;
+    const id = ids[i];
+    try { const d = await api(`/media/${id}`); if (ids[i] === id) { current = d; renderInfo(d); } } catch (e) { toast(e.message, true); }
   }
 
   function onKey(e) {
@@ -79,7 +117,15 @@ export function openViewer(ids, index, { onClose } = {}) {
     let d;
     try { d = await api(`/media/${id}`); } catch (e) { if (my === token) toast(e.message, true); return; }
     if (my !== token) return;
+    current = d;
     renderInfo(d);
+    const own = d.owned !== false;
+    editBtn.hidden = !own || !d.editable;
+    deleteBtn.hidden = !own;
+    for (const b of [editBtn, deleteBtn]) {
+      b.disabled = !!d.read_only;
+      b.title = d.read_only ? `Read-only: ${d.read_only}` : '';
+    }
     if (d.item.kind === 'video') playVideo(d, my);
     else if (d.browser_viewable) {
       stage.append(h('button', { type: 'button', class: 'original-btn', onclick: (e) => {
@@ -138,6 +184,8 @@ export function openViewer(ids, index, { onClose } = {}) {
     if (d.owned === false) { // shared by someone else: view only
       fill(info,
         row('Shared by', d.owner_email),
+        d.title || d.description ? row('Title', d.title ? h('div', { class: 'item-title' }, d.title) : null,
+          d.description ? h('div', { class: 'pre-wrap' }, d.description) : null) : null,
         row('Taken', fmtLocal(m.taken_local),
           h('div', { class: 'muted small' }, [m.tz && `Time zone ${m.tz}`, SOURCES[m.date_source]].filter(Boolean).join(' · '))),
         row('Place', place || (m.lat != null ? '' : 'No location'),
@@ -149,10 +197,19 @@ export function openViewer(ids, index, { onClose } = {}) {
             m.duration && `${Math.round(m.duration)} s`].filter(Boolean).join(' · '))));
       return;
     }
+    const id = m.id;
+    const ro = d.read_only;
+    const action = (label, fn) => h('button', { type: 'button', class: 'link small', disabled: !!ro || undefined,
+      title: ro ? `Read-only: ${ro}` : undefined, onclick: fn }, label);
     fill(info,
+      row('Title', d.title ? h('div', { class: 'item-title' }, d.title) : h('div', { class: 'muted' }, 'No title'),
+        d.description ? h('div', { class: 'pre-wrap' }, d.description) : null,
+        h('button', { type: 'button', class: 'link small', onclick: () => metaDialog([id], refreshInfo, { tab: 'text', current: d }) },
+          d.title || d.description ? 'Edit…' : 'Add a title or description…')),
       row('Taken', fmtLocal(m.taken_local),
-        h('div', { class: 'muted small' }, [m.tz && `Time zone ${m.tz}`, SOURCES[m.date_source]].filter(Boolean).join(' · ')),
-        m.date_uncertain ? h('div', { class: 'warn small' }, 'This date is a guess.') : null),
+        h('div', { class: 'muted small' }, [m.tz && `Time zone ${m.tz}`, d.date_edited ? 'set by hand' : SOURCES[m.date_source]].filter(Boolean).join(' · ')),
+        m.date_uncertain && !d.date_edited ? h('div', { class: 'warn small' }, 'This date is a guess.') : null,
+        h('button', { type: 'button', class: 'link small', onclick: () => metaDialog([id], refreshInfo, { tab: 'date', current: d }) }, 'Change…')),
       row('Place', place || (m.lat != null ? '' : 'No location'),
         m.district ? h('div', {}, m.district) : null,
         m.lat != null ? h('div', { class: 'muted small' }, `${m.lat.toFixed(5)}, ${m.lon.toFixed(5)} · ${GPS_SOURCES[m.gps_source] || ''}`) : null,
@@ -160,7 +217,13 @@ export function openViewer(ids, index, { onClose } = {}) {
       m.camera ? row('Camera', m.camera) : null,
       row('File', h('div', { class: 'break' }, `${d.root_name} / ${m.path}`),
         h('div', { class: 'muted small' }, [m.width && `${m.width} × ${m.height}`, fmtBytes(d.size),
-          m.duration && `${Math.round(m.duration)} s`].filter(Boolean).join(' · '))),
+          m.duration && `${Math.round(m.duration)} s`].filter(Boolean).join(' · ')),
+        h('div', { class: 'row wrap' },
+          action('Move…', () => moveDialog([id], refreshInfo)),
+          action('Rename…', () => renameDialog([id], refreshInfo))),
+        ro ? h('div', { class: 'warn small' }, `Read-only (${ro}): changes stay in the app and the file can't be moved, edited or deleted.`) : null,
+        d.meta_pending ? h('div', { class: 'muted small' }, 'Writing the changes into the file…') : null,
+        d.meta_error ? h('div', { class: 'warn small' }, 'File metadata: ' + d.meta_error) : null),
       tagsEditor(d),
       albumsRow(d),
     );

@@ -11,6 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/mattn/go-sqlite3"
+
+	"memories/internal/library"
 )
 
 const maxBulk = 10000
@@ -383,47 +385,12 @@ func (s *Server) editTags(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tx, err := s.DB.BeginTx(r.Context(), nil)
+	op, err := s.files().EditTags(r.Context(), owner, dedupe(body.MediaIDs), add, remove)
 	if err != nil {
-		s.internal(w, err)
+		s.fileErr(w, err)
 		return
 	}
-	defer tx.Rollback()
-	for _, name := range add {
-		var tagID int64
-		err := tx.QueryRow(`SELECT id FROM tags WHERE owner_id=? AND name=?`, owner, name).Scan(&tagID)
-		if errors.Is(err, sql.ErrNoRows) {
-			res, ierr := tx.Exec(`INSERT INTO tags(owner_id, name) VALUES (?,?)`, owner, name)
-			if ierr != nil {
-				s.internal(w, ierr)
-				return
-			}
-			tagID, _ = res.LastInsertId()
-		} else if err != nil {
-			s.internal(w, err)
-			return
-		}
-		for _, m := range body.MediaIDs {
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO media_tags(media_id, tag_id) VALUES (?,?)`, m, tagID); err != nil {
-				s.internal(w, err)
-				return
-			}
-		}
-	}
-	for _, name := range remove {
-		for _, m := range body.MediaIDs {
-			if _, err := tx.Exec(`DELETE FROM media_tags WHERE media_id=? AND tag_id=(SELECT id FROM tags WHERE owner_id=? AND name=?)`,
-				m, owner, name); err != nil {
-				s.internal(w, err)
-				return
-			}
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		s.internal(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, map[string]int64{"op": op})
 }
 
 func (s *Server) renameTag(w http.ResponseWriter, r *http.Request) {
@@ -456,6 +423,8 @@ func (s *Server) renameTag(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
+	library.TagChanged(r.Context(), s.DB, id) // rewrite the keyword in files
+	s.Meta.Kick()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -463,6 +432,12 @@ func (s *Server) deleteTag(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
+	}
+	var mine int
+	s.DB.QueryRowContext(r.Context(), `SELECT count(*) FROM tags WHERE id=? AND owner_id=?`, id, uid(r)).Scan(&mine)
+	if mine > 0 {
+		library.TagChanged(r.Context(), s.DB, id) // the keyword leaves the files too
+		defer s.Meta.Kick()
 	}
 	res, err := s.DB.ExecContext(r.Context(), `DELETE FROM tags WHERE id=? AND owner_id=?`, id, uid(r))
 	if err != nil {
